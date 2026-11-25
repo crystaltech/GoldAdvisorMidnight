@@ -117,12 +117,10 @@ local function StatusTip(owner, row)
             or L("PT_TIP_UNRELIABLE_NONE", "The only listings look far above this item's usual price, and GAM has no usual price yet. Type a price to post it.")
     end
     if f.covered then
-        local opts = GAM.Posting.Options()
         notes[#notes + 1] = L("PT_TIP_COVERED", "Already listed: %d, about %s sell in %dh. It starts unticked so listings do not pile up; tick it to post more.",
             row.listed or 0, tostring(math.max(1, math.ceil((row.soldPerDay or 0) * opts.duration / 24))), opts.duration)
     end
     if f.streak then
-        local opts = GAM.Posting.Options()
         if opts.streakLimit > 0 and (row.streak or 0) >= opts.streakLimit then
             notes[#notes + 1] = L("PT_TIP_STREAK", "Expired %d times in a row, so it starts unticked. Try a lower price or a smaller quantity.", row.streak)
         else

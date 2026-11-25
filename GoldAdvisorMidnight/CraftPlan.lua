@@ -603,14 +603,14 @@ function Plan.Preflight(task)
         local operation = api.GetCraftingOperationInfo(task.node.recipeID, allocation,
             target and C_Item.GetItemGUID(target) or nil, false)
         local quality = operation and (tonumber(operation.craftingQuality) or tonumber(operation.quality))
-        local target = tonumber(task.node.targetQuality)
+        local savedRank = tonumber(task.node.targetQuality)
         if not quality or quality <= 0 then
             return nil, L("WF_NO_OUTPUT_RANK", "Blizzard has not returned an output rank. Reopen this recipe to retry verification."), "open-recipe"
         end
         -- A higher final rank also changes the item whose sale price was used.
-        if not quality or not target or quality ~= target then
+        if not quality or not savedRank or quality ~= savedRank then
             return nil, string.format(L("WF_RANK_MISMATCH", "Saved rank: %s. Current output without Concentration: %s. %s"),
-                tostring(target or L("WF_UNKNOWN", "unknown")), tostring(quality or L("WF_UNKNOWN", "unknown")),
+                tostring(savedRank or L("WF_UNKNOWN", "unknown")), tostring(quality or L("WF_UNKNOWN", "unknown")),
                 task.final and L("WF_EQUIP_OR_READD", "Equip the intended gear or re-add the plan with current recipe stats.")
                     or L("WF_EXACT_RANK_REQUIRED", "The next step requires the exact saved material rank.")), "rank-mismatch"
         end
