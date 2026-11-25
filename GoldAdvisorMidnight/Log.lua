@@ -92,10 +92,10 @@ local reported, reportedPerStep = {}, {}
 local function Report(context, err)
     local text = tostring(context) .. " failed: " .. tostring(err)
     if reported[text] then return end
-    local count = (reportedPerStep[context] or 0) + 1
-    if count > MAX_MESSAGES_PER_STEP then return end
-    reportedPerStep[context], reported[text] = count, true
-    if count == MAX_MESSAGES_PER_STEP then
+    local shown = (reportedPerStep[context] or 0) + 1
+    if shown > MAX_MESSAGES_PER_STEP then return end
+    reportedPerStep[context], reported[text] = shown, true
+    if shown == MAX_MESSAGES_PER_STEP then
         text = text .. " (later different failures of this step are not logged this session)"
     end
     emit("WARN", "%s", text)
