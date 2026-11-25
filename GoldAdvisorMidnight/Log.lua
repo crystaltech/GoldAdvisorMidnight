@@ -83,17 +83,26 @@ function Log.Warn(msg, ...) emit("WARN", msg, ...) end
 function Log.Error(msg, ...) emit("ERROR", msg, ...) end
 
 -- Runs fn in a pcall for a caller that must carry on when it fails (a hook,
--- a listener, one step of saving data). The error is logged as a warning
--- the first time each distinct message appears in a session and counted
--- after that, so a failure on a frequent event cannot flood the log.
--- Returns what pcall returns.
-local failures = {}
-local function Finish(context, ok, ...)
-    if not ok then
-        local text = tostring(context) .. " failed: " .. tostring((...))
-        failures[text] = (failures[text] or 0) + 1
-        if failures[text] == 1 then emit("WARN", "%s", text) end
+-- a listener, one step of saving data). Returns what pcall returns and never
+-- throws. Each distinct error message is logged once per session as a
+-- warning, at most MAX_MESSAGES_PER_STEP different ones per step, so a
+-- failure on a frequent event cannot flood the log or grow this table.
+local MAX_MESSAGES_PER_STEP = 5
+local reported, reportedPerStep = {}, {}
+local function Report(context, err)
+    local text = tostring(context) .. " failed: " .. tostring(err)
+    if reported[text] then return end
+    local count = (reportedPerStep[context] or 0) + 1
+    if count > MAX_MESSAGES_PER_STEP then return end
+    reportedPerStep[context], reported[text] = count, true
+    if count == MAX_MESSAGES_PER_STEP then
+        text = text .. " (later different failures of this step are not logged this session)"
     end
+    emit("WARN", "%s", text)
+end
+local function Finish(context, ok, ...)
+    -- A failure while logging must not reach the protected caller either.
+    if not ok then pcall(Report, context, (...)) end
     return ok, ...
 end
 function Log.Try(context, fn, ...)
