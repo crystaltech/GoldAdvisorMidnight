@@ -469,16 +469,23 @@ local function CollectBought(index, attach)
     Remember(event, added)
 end
 
-local function OnTakeMoney(index) pcall(CollectSale, index) end
+-- Hooks run inside the hooked call, so an error here would surface in
+-- Blizzard's mail and auction code (or make GAM's own guarded post look
+-- failed). Record it in the debug log instead; each part runs on its own.
+local function Try(fn, ...)
+    local ok, err = pcall(fn, ...)
+    if not ok and GAM.Log and GAM.Log.Warn then GAM.Log.Warn("History capture failed: %s", tostring(err)) end
+end
+
 local function OnTakeItem(index, attach)
-    pcall(CollectReturned, index, attach)
-    pcall(CollectBought, index, attach)
+    Try(CollectReturned, index, attach)
+    Try(CollectBought, index, attach)
 end
 local function OnAutoLoot(index)
-    pcall(CollectSale, index)
+    Try(CollectSale, index)
     for attach = 1, ATTACHMENTS_MAX_RECEIVE or 16 do
-        pcall(CollectReturned, index, attach)
-        pcall(CollectBought, index, attach)
+        Try(CollectReturned, index, attach)
+        Try(CollectBought, index, attach)
     end
 end
 
@@ -537,10 +544,11 @@ function Capture.OnEvent(event, ...)
 end
 
 local function Hook(owner, name, handler)
+    local function Guarded(...) Try(handler, ...) end
     if type(owner) == "table" and type(owner[name]) == "function" then
-        hooksecurefunc(owner, name, handler)
+        hooksecurefunc(owner, name, Guarded)
     elseif owner == nil and type(_G[name]) == "function" then
-        hooksecurefunc(name, handler)
+        hooksecurefunc(name, Guarded)
     end
 end
 
@@ -555,7 +563,7 @@ function Capture.Init()
     Hook(api, "StartCommoditiesPurchase", OnStartPurchase)
     Hook(api, "ConfirmCommoditiesPurchase", OnConfirmPurchase)
     Hook(nil, "BuyMerchantItem", OnBuyMerchant)
-    Hook(nil, "TakeInboxMoney", OnTakeMoney)
+    Hook(nil, "TakeInboxMoney", CollectSale)
     Hook(nil, "TakeInboxItem", OnTakeItem)
     Hook(nil, "AutoLootMailItem", OnAutoLoot)
     local frame = CreateFrame("Frame")
@@ -564,9 +572,6 @@ function Capture.Init()
             "COMMODITY_PURCHASE_FAILED", "UI_ERROR_MESSAGE", "MAIL_INBOX_UPDATE", "AUCTION_HOUSE_CLOSED" }) do
         pcall(frame.RegisterEvent, frame, event)
     end
-    frame:SetScript("OnEvent", function(_, event, ...)
-        local ok, err = pcall(Capture.OnEvent, event, ...)
-        if not ok and GAM.Log and GAM.Log.Warn then GAM.Log.Warn("History capture failed: %s", tostring(err)) end
-    end)
+    frame:SetScript("OnEvent", function(_, event, ...) Try(Capture.OnEvent, event, ...) end)
     Capture.frame = frame
 end
