@@ -5,7 +5,6 @@
 local ADDON_NAME, GAM = ...
 local Formula = {}
 GAM.PricingFormula = Formula
-GAM.PricingV2Formula = Formula -- Compatibility alias for pre-refocus callers.
 
 Formula.DEFAULT_RESOURCEFULNESS_SAVE_BASE = 0.30
 Formula.DEFAULT_MULTICRAFT_CONSTANTS = {
@@ -195,11 +194,4 @@ function Formula.YieldMultiplier(result)
     local multiplier = perCraft / baseYield / consumed
     if multiplier < 1 then return 1 end
     return multiplier
-end
-
--- Compatibility entry point for saved settings and third-party callers from
--- the first V2 test branch. Its manual multiplier fields are intentionally no
--- longer used; the CraftSim-derived model above is authoritative.
-function Formula.CalculateFixedInputEquivalent(input)
-    return Formula.CalculateExhaustMaterials(input)
 end

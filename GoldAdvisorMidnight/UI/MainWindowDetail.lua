@@ -7,7 +7,6 @@ GAM.UI = GAM.UI or {}
 
 local Detail = {}
 GAM.UI.MainWindowDetail = Detail
-GAM.UI.MainWindowV2Detail = Detail -- Compatibility alias for pre-refocus callers.
 local Common = GAM.UI.MainWindowCommon
 local VIBreakdownWindow = GAM.UI.VIBreakdownWindow
 local CrushingAnalyzerWindow = GAM.UI.CrushingAnalyzerWindow

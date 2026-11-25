@@ -6,7 +6,6 @@
 local ADDON_NAME, GAM = ...
 local Stats = {}
 GAM.CraftingStats = Stats
-GAM.CraftingStatsV2 = Stats -- Compatibility alias for pre-refocus callers.
 local NodeDisplay = GAM.ProfessionNodeDisplay
 local Cache = assert(GAM.CraftingStatsCache, "CraftingStatsCache must load before CraftingStats")
 local Specialization = assert(

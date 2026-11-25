@@ -180,14 +180,6 @@ function Importer.Init()
         builtInLoaded = builtInLoaded + l
         commoditySkipped = commoditySkipped + c
         disabledSkipped = disabledSkipped + d
-    elseif type(GAM.StratsGenerated) == "table" then
-        local l, s, c, d = LoadRecipeList(GAM.StratsGenerated, "GeneratedLegacy", false)
-        loaded = loaded + l
-        skipped = skipped + s
-        builtInLoaded = builtInLoaded + l
-        commoditySkipped = commoditySkipped + c
-        disabledSkipped = disabledSkipped + d
-        GAM.Log.Warn("Importer: using legacy generated strats fallback")
     else
         GAM.Log.Warn("Importer: no generated recipe table found")
     end

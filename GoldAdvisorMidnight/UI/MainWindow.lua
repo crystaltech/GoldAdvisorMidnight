@@ -7,7 +7,6 @@
 local ADDON_NAME, GAM = ...
 local MainWindow = {}
 GAM.UI.MainWindow = MainWindow
-GAM.UI.MainWindowV2 = MainWindow -- Compatibility alias for pre-refocus callers.
 local lastScanRefreshAt = 0
 
 -- ===== Layout constants =====
