@@ -185,6 +185,13 @@ GAM.C = {
     },
 }
 
+-- Vertical integration is on when any intermediate (pigments, ingots, bolts)
+-- is costed from the player's own crafting instead of the Auction House.
+-- The one rule for pricing and UI alike.
+function GAM.IsVerticalIntegrationEnabled(opts)
+    return opts.pigmentCostSource == "mill" or opts.ingotCostSource == "craft" or opts.boltCostSource == "craft"
+end
+
 -- Preserve the established production frame and broker names.
 function GAM.RuntimeName(stableName)
     return stableName

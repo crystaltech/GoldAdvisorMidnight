@@ -36,11 +36,7 @@ local function NormalizePricePolicy(value)
     return "runtime_market"
 end
 
-local function IsVerticalIntegrationEnabled(opts)
-    return (opts.pigmentCostSource == "mill")
-        or (opts.ingotCostSource == "craft")
-        or (opts.boltCostSource == "craft")
-end
+
 
 local function GetSavedBatchOverrides(strategy, patchTag)
     local patchDB = GetPatchDB(patchTag)
@@ -81,7 +77,7 @@ function Facade.BuildCurrentRequest(strategy, patchTag, craftScale)
         pricingMode = NormalizePricingMode(opts.v2PricingMode),
         inventoryPolicy = "opportunity_cost",
         pricePolicy = NormalizePricePolicy(opts.priceSource),
-        useVerticalIntegration = IsVerticalIntegrationEnabled(opts),
+        useVerticalIntegration = GAM.IsVerticalIntegrationEnabled(opts),
         fillQuantity = (GAM.C and GAM.C.MARKET_SAMPLE_UNITS) or 50,
         auctionHouseCut = opts.ahCut,
     })

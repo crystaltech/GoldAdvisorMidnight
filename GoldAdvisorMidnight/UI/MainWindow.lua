@@ -2139,16 +2139,9 @@ local function CloseSelectedDetail()
     RefreshCompactButtonEnabledState()
 end
 
-local function IsVerticalIntegrationEnabled()
-    local opts = GetOpts()
-    return (opts.pigmentCostSource == "mill")
-        or (opts.boltCostSource == "craft")
-        or (opts.ingotCostSource == "craft")
-end
-
 local function ShouldShowVIBreakdown()
     local opts = GetOpts()
-    return (opts.showVIBreakdown and true or false) and IsVerticalIntegrationEnabled()
+    return (opts.showVIBreakdown and true or false) and GAM.IsVerticalIntegrationEnabled(opts)
 end
 
 ShowInlineDetail = function(strat, patchTag)

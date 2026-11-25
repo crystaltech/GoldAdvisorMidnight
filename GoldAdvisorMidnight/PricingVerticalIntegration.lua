@@ -813,7 +813,7 @@ function Pricing.BuildCraftPlanSnapshot(strat, patchTag, result)
     return { name = strat.stratName, strategyID = strat.id, patchTag = patchTag,
         root = root, nodes = nodes, target = crafts, completed = 0,
         breakEven = result.breakEvenSell, outputs = {}, history = {},
-        vi = (opts.pigmentCostSource == "mill" or opts.ingotCostSource == "craft" or opts.boltCostSource == "craft"),
+        vi = GAM.IsVerticalIntegrationEnabled(opts),
         rankPolicy = opts.rankPolicy }
 end
 

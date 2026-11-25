@@ -241,10 +241,7 @@ function LeftPanelUI.Build(args)
     -- (herbs → pigments, ore → ingots, linen → bolts)
     local viOwn = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
     viOwn:SetPoint("TOPLEFT", panel, "TOPLEFT", LP - 4, -158)
-    local viActive = (getOpts().pigmentCostSource == "mill")
-        or (getOpts().boltCostSource == "craft")
-        or (getOpts().ingotCostSource == "craft")
-    viOwn:SetChecked(viActive)
+    viOwn:SetChecked(GAM.IsVerticalIntegrationEnabled(getOpts()))
 
     local viLbl = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     viLbl:SetPoint("LEFT", viOwn, "RIGHT", 0, 0)
@@ -278,9 +275,7 @@ function LeftPanelUI.Build(args)
     local rankLbl
     local function RefreshVIBreakdownToggle()
         local opts = getOpts()
-        local viEnabled = (opts.pigmentCostSource == "mill")
-            or (opts.boltCostSource == "craft")
-            or (opts.ingotCostSource == "craft")
+        local viEnabled = GAM.IsVerticalIntegrationEnabled(opts)
         local showBreakdown = opts.showVIBreakdown and true or false
         viBreakdownOwn:SetChecked(viEnabled and showBreakdown)
         viBreakdownOwn:SetEnabled(viEnabled)
@@ -628,9 +623,7 @@ function LeftPanelUI.Build(args)
         local opts = getOpts()
         C_Timer.After(0, function()
             -- toggle all derivation paths atomically: all on or all off
-            local newState = not ((opts.pigmentCostSource == "mill")
-                or (opts.boltCostSource == "craft")
-                or (opts.ingotCostSource == "craft"))
+            local newState = not GAM.IsVerticalIntegrationEnabled(opts)
             opts.pigmentCostSource = newState and "mill" or "ah"
             opts.boltCostSource    = newState and "craft" or "ah"
             opts.ingotCostSource   = newState and "craft" or "ah"
