@@ -30,10 +30,6 @@ local MAX_MORE_REQUESTS   = GAM.C.AH_MAX_MORE_REQUESTS or 5
 local Results = assert(GAM.AuctionHouseResults, "AuctionHouseResults must load before AuctionHouseScan")
 local Query = assert(GAM.AuctionHouseQuery, "AuctionHouseQuery must load before AuctionHouseScan")
 
-local function GetOpts()
-    return (GAM.GetOptions and GAM:GetOptions()) or (GAM.db and GAM.db.options) or {}
-end
-
 function AHScan.SetScanDelay(d)
     SCAN_DELAY = d or GAM.C.SCAN_DELAY
 end

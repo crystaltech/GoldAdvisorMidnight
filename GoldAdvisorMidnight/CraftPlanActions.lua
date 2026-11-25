@@ -246,8 +246,8 @@ function Plan.OutputBreakEven(plan, key, visiting)
             local cut = tonumber(GAM.db.options and GAM.db.options.ahCut) or 0.05
             if price then price = price * (1 - cut) end
         elseif GAM.VendorPrices and GAM.VendorPrices.ResolvePurchase then
-            local source
-            source, price = GAM.VendorPrices.ResolvePurchase(reagent.itemID, reagent.quantity)
+            local _
+            _, price = GAM.VendorPrices.ResolvePurchase(reagent.itemID, reagent.quantity)
         end
         if not price then visiting[key] = nil; return nil end
         total = total + price * reagent.quantity

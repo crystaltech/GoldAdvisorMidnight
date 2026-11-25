@@ -223,7 +223,6 @@ function Detail.Render(args)
     local getItemDisplayData = args.getItemDisplayData or function(_, name)
         return { displayText = name or "" }
     end
-    local isCompactMode = args.isCompactMode and true or false
     local formatPrice = args.formatPrice or function(value)
         return tostring(value)
     end

@@ -1629,7 +1629,6 @@ local function OpenAndRefreshSelectedRecipe(strat, reportFailure)
         end
     end)
     if not opened and reportFailure then
-        local L = GetL()
         if reason == "profession-not-known" then
             local status = stats.GetRecipeCacheStatus and stats.GetRecipeCacheStatus(strat) or nil
             local cachedCrafter = status

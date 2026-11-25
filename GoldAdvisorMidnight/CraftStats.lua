@@ -282,11 +282,6 @@ local function Count(value)
     return (text:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
 end
 
-local function Percent(part, whole)
-    if not whole or whole <= 0 then return "-" end
-    return string.format("%.1f%%", part / whole * 100)
-end
-
 -- "as expected" within two standard deviations; nil before enough crafts.
 local function Verdict(rec, observed, expected, variance)
     if rec.crafts < CraftStats.MIN_CRAFTS_TO_JUDGE or expected <= 0 then return nil end
