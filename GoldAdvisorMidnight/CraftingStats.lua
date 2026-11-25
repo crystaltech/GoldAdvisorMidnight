@@ -77,7 +77,7 @@ local professionNodeCaptureListeners = {}
 
 local function NotifyProfessionNodeCapture(profession, state)
     for listener in pairs(professionNodeCaptureListeners) do
-        pcall(listener, profession, CopySerializableTable(state))
+        GAM.Log.Try("Profession node listener", listener, profession, CopySerializableTable(state))
     end
 end
 
@@ -533,7 +533,7 @@ function Stats.SaveSnapshot(snapshot, saveOptions)
         return false, "temporary-buff-active"
     end
     -- Worn items that match a saved gear set fill that set's stats too.
-    pcall(Gear.StoreRecipeStats, snapshot)
+    GAM.Log.Try("Gear set stats", Gear.StoreRecipeStats, snapshot)
     local normalized = CopySnapshot(snapshot)
     if not normalized or not normalized.profileKey then
         return false, "missing-profile"
@@ -755,7 +755,7 @@ function Stats.CaptureOpenRecipeAsGearPreset(mode)
     Stats.SaveSnapshot(snapshot)
     -- Read every other strategy recipe with these items on, so the new set
     -- has exact stats everywhere right away.
-    pcall(Stats.SweepOpenProfession)
+    GAM.Log.Try("Profession stats sweep", Stats.SweepOpenProfession)
     return set, nil, linked
 end
 
@@ -1005,7 +1005,7 @@ function Stats.OpenRecipeForStrat(strat, onRefresh, onFailure)
             lastReason = "recipe-not-in-current-profession"
             FinishRequest()
             if type(onFailure) == "function" then
-                pcall(onFailure, lastReason, recipeID)
+                GAM.Log.Try("Recipe stats failure callback", onFailure, lastReason, recipeID)
             end
             return false
         end
@@ -1042,13 +1042,13 @@ function Stats.OpenRecipeForStrat(strat, onRefresh, onFailure)
             if isFinalAttempt then
                 FinishRequest()
                 if type(onFailure) == "function" then
-                    pcall(onFailure, lastReason, recipeID)
+                    GAM.Log.Try("Recipe stats failure callback", onFailure, lastReason, recipeID)
                 end
             end
             return false
         end
         if type(onRefresh) == "function" then
-            pcall(onRefresh, recipeID)
+            GAM.Log.Try("Recipe stats refresh callback", onRefresh, recipeID)
         end
         return true
     end
@@ -1281,7 +1281,7 @@ function Stats.SweepOpenProfession(onDone)
             print("|cffff8800[GAM]|r " .. string.format((GAM.L and GAM.L["MSG_SWEEP_DONE"])
                 or "%s stats updated for %d recipes.", def.name, read))
         end
-        if type(onDone) == "function" then pcall(onDone, saved, read, reason) end
+        if type(onDone) == "function" then GAM.Log.Try("Profession sweep callback", onDone, saved, read, reason) end
     end
     local function Step()
         if generation ~= sweepGeneration then return end
@@ -1325,7 +1325,7 @@ function Stats.SweepOpenProfession(onDone)
                     read = read + 1
                     snapshot.profileKey, snapshot.profession = item.profileKey, def.name
                     snapshot.wornEquipment = worn
-                    pcall(Gear.StoreRecipeStats, snapshot)
+                    GAM.Log.Try("Gear set stats", Gear.StoreRecipeStats, snapshot)
                 end
             end
         end

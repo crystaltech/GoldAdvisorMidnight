@@ -96,7 +96,7 @@ local function Touch()
         cache.revision = (tonumber(cache.revision) or 0) + 1
     end
     if changedCallback then
-        pcall(changedCallback, runtimeRevision)
+        GAM.Log.Try("Cooldown change listener", changedCallback, runtimeRevision)
     end
 end
 

@@ -343,7 +343,7 @@ local function CompletePriceSuccess(entry, resultType, rows, depthComplete)
     changedItems[entry.itemID] = true
     pricedThisScan[entry.itemID] = true
     if entry.callback then
-        pcall(entry.callback, entry.itemID, avg, minPrice, maxPrice, count)
+        GAM.Log.Try("Scan price callback", entry.callback, entry.itemID, avg, minPrice, maxPrice, count)
     end
     entry.lastResultType = resultType
     entry.depthComplete = depthComplete and true or false
@@ -570,7 +570,7 @@ local function ProcessNextInQueue()
         end
         -- Optional (off by default): send the new material prices to CraftSim.
         local bridge = GAM.CraftSimBridge
-        if bridge and bridge.OnScanComplete then pcall(bridge.OnScanComplete, pricedThisScan) end
+        if bridge and bridge.OnScanComplete then GAM.Log.Try("CraftSim price push", bridge.OnScanComplete, pricedThisScan) end
         return
     end
 
@@ -832,7 +832,7 @@ function AHScan.OnBrowseResults()
         end
 
         if entry.callback then
-            pcall(entry.callback, entry.name, pdb.rankGroups[entry.name])
+            GAM.Log.Try("Scan rank callback", entry.callback, entry.name, pdb.rankGroups[entry.name])
         end
 
         scanSuccessCount  = scanSuccessCount + 1
@@ -872,7 +872,7 @@ function AHScan.QueueFreshItemScan(itemID, callback, reason)
         if waiting then
             local previous = queued.callback
             queued.callback = function(...)
-                if previous then pcall(previous, ...) end
+                if previous then GAM.Log.Try("Scan price callback", previous, ...) end
                 if callback then callback(...) end
             end
             return

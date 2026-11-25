@@ -3016,7 +3016,7 @@ function MainWindow.ApplyTheme()
     end
     for _, name in ipairs({ "PostingWindow", "HistoryWindow", "CraftPlanWindow" }) do
         local window = GAM.UI[name]
-        if window and window.Refresh then pcall(window.Refresh) end
+        if window and window.Refresh then GAM.Log.Try("Window refresh", window.Refresh) end
     end
 end
 

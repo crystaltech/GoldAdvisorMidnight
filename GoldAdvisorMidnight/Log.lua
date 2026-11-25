@@ -82,6 +82,24 @@ end
 function Log.Warn(msg, ...) emit("WARN", msg, ...) end
 function Log.Error(msg, ...) emit("ERROR", msg, ...) end
 
+-- Runs fn in a pcall for a caller that must carry on when it fails (a hook,
+-- a listener, one step of saving data). The error is logged as a warning
+-- the first time each distinct message appears in a session and counted
+-- after that, so a failure on a frequent event cannot flood the log.
+-- Returns what pcall returns.
+local failures = {}
+local function Finish(context, ok, ...)
+    if not ok then
+        local text = tostring(context) .. " failed: " .. tostring((...))
+        failures[text] = (failures[text] or 0) + 1
+        if failures[text] == 1 then emit("WARN", "%s", text) end
+    end
+    return ok, ...
+end
+function Log.Try(context, fn, ...)
+    return Finish(context, pcall(fn, ...))
+end
+
 function Log.Info(msg, ...)
     if level < CAPTURE_LEVEL.INFO then return end
     emit("INFO", msg, ...)

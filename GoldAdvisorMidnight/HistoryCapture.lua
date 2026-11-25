@@ -472,10 +472,7 @@ end
 -- Hooks run inside the hooked call, so an error here would surface in
 -- Blizzard's mail and auction code (or make GAM's own guarded post look
 -- failed). Record it in the debug log instead; each part runs on its own.
-local function Try(fn, ...)
-    local ok, err = pcall(fn, ...)
-    if not ok and GAM.Log and GAM.Log.Warn then GAM.Log.Warn("History capture failed: %s", tostring(err)) end
-end
+local function Try(fn, ...) GAM.Log.Try("History capture", fn, ...) end
 
 local function OnTakeItem(index, attach)
     Try(CollectReturned, index, attach)

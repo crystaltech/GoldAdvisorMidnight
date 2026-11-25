@@ -148,10 +148,7 @@ end
 function Mail.Init()
     if Mail.frame or not CreateFrame then return end
     local frame = CreateFrame("Frame")
-    local function Scan()
-        local ok, err = pcall(Mail.Scan)
-        if not ok and GAM.Log and GAM.Log.Warn then GAM.Log.Warn("Posting mail scan failed: %s", tostring(err)) end
-    end
+    local function Scan() GAM.Log.Try("Posting mail scan", Mail.Scan) end
     -- Inbox updates can be missed; opening and closing the mailbox read it
     -- too, and so does a moment after each collect.
     for _, event in ipairs({ "MAIL_INBOX_UPDATE", "MAIL_SHOW", "MAIL_CLOSED" }) do frame:RegisterEvent(event) end

@@ -295,7 +295,7 @@ function Plan.EstimatePurchaseCost(strat, patchTag, result)
     local ok, snapshot = pcall(GAM.Pricing.BuildCraftPlanSnapshot, strat, patchTag, result)
     if not ok or type(snapshot) ~= "table" then return nil end
     for _, node in pairs(snapshot.nodes) do
-        if Plan.PrepareRecipeType then pcall(Plan.PrepareRecipeType, node) end
+        if Plan.PrepareRecipeType then GAM.Log.Try("Craft Queue recipe type", Plan.PrepareRecipeType, node) end
     end
     local projected, projection = pcall(GAM.CraftPlanModel.Project, { snapshot }, Count)
     if not projected then return nil end
@@ -692,7 +692,7 @@ Plan.RecordUse = RecordUse
 
 local function EndBatch()
     if not pending then return end
-    pcall(RecordUse, pending)
+    GAM.Log.Try("Craft Queue material use", RecordUse, pending)
     pending = nil
     Data().inFlight = nil
     Notify(L("WF_BATCH_FINISHED", "Batch finished. Remaining requirements now use your current bags and banks."))
@@ -700,7 +700,7 @@ end
 function Plan.OnEvent(event, ...)
     local data = Data()
     if event == "BAG_UPDATE_DELAYED" then
-        if not pending then pcall(Plan.ArchiveFinished) end
+        if not pending then GAM.Log.Try("Craft Queue archive", Plan.ArchiveFinished) end
         if pending and not pending.task.final and pending.confirmed > 0 and not pending.stopping then
             local needed = false
             for _, task in ipairs(Plan.Project().tasks) do
@@ -1011,7 +1011,7 @@ function Plan.Init()
                 -- The interrupted batch's materials: what is missing since it started.
                 local node = plan.nodes and plan.nodes[data.inFlight.nodeKey]
                 if node and data.inFlight.startCounts then
-                    pcall(RecordUse, { confirmed = 1, task = { plan = plan, node = node },
+                    GAM.Log.Try("Craft Queue material use", RecordUse, { confirmed = 1, task = { plan = plan, node = node },
                         startCounts = data.inFlight.startCounts })
                 end
             end
