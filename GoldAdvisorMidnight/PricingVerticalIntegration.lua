@@ -1474,14 +1474,13 @@ BuildEconomicReagentMetrics = function(ctx)
     return BuildGraphLeafMetrics(ctx, "economic")
 end
 
+-- The material rows of the selected recipe (recipeReagents in the result).
+-- The totals and stale/missing flags shown to the player come from the
+-- economic metrics; only the rows and selection notes are used from here.
 BuildReagentMetrics = function(ctx)
     local mergedOrder, mergedMap = BuildMergedReagentMap(ctx)
     local reagentResults = {}
-    local totalCostToBuy = 0
-    local totalCostRequired = 0
-    local hasStale = false
     local selectionNotes = {}
-    local missingPrices = {}
     local inputPolicy = GetInputRankPolicy(ctx.strat)
 
     for _, key in ipairs(mergedOrder) do
@@ -1520,20 +1519,10 @@ BuildReagentMetrics = function(ctx)
 
         local userHave = CountOwnedReagentItems(itemID, entryIDs)
         local needToBuy = math.max(0, required - userHave)
-        if stale then
-            hasStale = true
-        end
 
         local totalCost = excludeFromCost and 0 or ((needToBuy == 0) and 0 or (price and (needToBuy * price) or nil))
         local totalCostFull = excludeFromCost and 0 or (price and (required * price) or nil)
         local missingPrice = (not excludeFromCost) and (needToBuy > 0) and not price
-
-        if missingPrice then
-            missingPrices[#missingPrices + 1] = displayName
-        else
-            totalCostToBuy = totalCostToBuy + (totalCost or 0)
-            totalCostRequired = totalCostRequired + (totalCostFull or 0)
-        end
 
         reagentResults[#reagentResults + 1] = {
             name = displayName,
@@ -1562,11 +1551,7 @@ BuildReagentMetrics = function(ctx)
 
     return {
         reagentResults = reagentResults,
-        totalCostToBuy = totalCostToBuy,
-        totalCostRequired = totalCostRequired,
-        hasStale = hasStale,
         selectionNotes = selectionNotes,
-        missingPrices = missingPrices,
     }
 end
 
