@@ -36,8 +36,6 @@ local function NormalizePricePolicy(value)
     return "runtime_market"
 end
 
-
-
 local function GetSavedBatchOverrides(strategy, patchTag)
     local patchDB = GetPatchDB(patchTag)
     local strategyID = strategy and strategy.id

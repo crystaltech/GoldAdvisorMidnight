@@ -162,8 +162,6 @@ local function ResolveStartingAmountAndCrafts(strat, active, pdb, craftQty, glob
     return startingAmt, crafts
 end
 
-
-
 BuildCalcContext = function(strat, active, patchTag, craftQty, opts, pdb, ahCut, runtimeOverrides, globalStartingCrafts)
     local profile = BuildProfileContext(strat, opts)
     local startingAmt, crafts = ResolveStartingAmountAndCrafts(
