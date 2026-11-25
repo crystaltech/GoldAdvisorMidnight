@@ -1150,28 +1150,6 @@ local function FormatStatPercentValue(value)
     return Common.FormatStatPercentValue(value)
 end
 
-local function AddThousandsSeparators(text)
-    local sign, digits, frac = tostring(text or ""):match("^([%-]?)(%d+)(%.?%d*)$")
-    if not digits then
-        return tostring(text or "")
-    end
-    return sign .. digits:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "") .. (frac or "")
-end
-
-local function FormatQuantityValue(value, decimals)
-    if value == nil then
-        return "0"
-    end
-    local number = tonumber(value) or 0
-    local rounded = math.floor(number + 0.5)
-    if math.abs(number - rounded) < 0.05 then
-        return AddThousandsSeparators(tostring(rounded))
-    end
-    local places = decimals or 1
-    local text = string.format("%." .. tostring(places) .. "f", number):gsub("0+$", ""):gsub("%.$", "")
-    return AddThousandsSeparators(text)
-end
-
 local function BindItemRow(frameObj, display)
     frameObj._itemDisplay = display
     frameObj:EnableMouse(display and display.hasSafeLink and display.itemLink and true or false)
@@ -1194,9 +1172,9 @@ end
 local function FormatExpectedOutputTooltip(qty, qtyRaw)
     local raw = tonumber(qtyRaw)
     if raw and math.abs(raw - math.floor(raw + 0.5)) > 0.01 then
-        return FormatQuantityValue(raw, 2)
+        return Common.FormatQuantity(raw, 2)
     end
-    return FormatQuantityValue(qty or 0)
+    return Common.FormatQuantity(qty or 0)
 end
 
 local function ItemRowEnter(self)
@@ -1211,8 +1189,8 @@ local function ItemRowEnter(self)
         GameTooltip:AddLine(" ")
         if tt.kind == "reagent" then
             GameTooltip:AddLine(string.format((L and L["TT_ROW_UNIT_PRICE"]) or "Unit Price: %s", tt.unitPrice and GAM.Pricing.FormatPrice(tt.unitPrice) or "|cffff8800—|r"), 1, 0.82, 0)
-            GameTooltip:AddLine(string.format((L and L["TT_ROW_TOTAL_REQUIRED"]) or "Total Required: %s", FormatQuantityValue(tt.required or 0)), 1, 0.82, 0)
-            GameTooltip:AddLine(string.format((L and L["TT_ROW_NEED_TO_BUY"]) or "Need to Buy: %s", FormatQuantityValue(tt.needToBuy or 0)), 1, 0.82, 0)
+            GameTooltip:AddLine(string.format((L and L["TT_ROW_TOTAL_REQUIRED"]) or "Total Required: %s", Common.FormatQuantity(tt.required or 0)), 1, 0.82, 0)
+            GameTooltip:AddLine(string.format((L and L["TT_ROW_NEED_TO_BUY"]) or "Need to Buy: %s", Common.FormatQuantity(tt.needToBuy or 0)), 1, 0.82, 0)
             GameTooltip:AddLine(string.format((L and L["TT_ROW_FULL_COST"]) or "Full Cost: %s", tt.totalCostFull and GAM.Pricing.FormatPrice(tt.totalCostFull) or "|cff888888—|r"), 1, 0.82, 0)
             if tt.totalCost and tt.totalCostFull and tt.totalCost ~= tt.totalCostFull then
                 GameTooltip:AddLine(string.format((L and L["TT_ROW_BUY_NOW_COST"]) or "Buy Now Cost: %s", GAM.Pricing.FormatPrice(tt.totalCost)), 1, 0.82, 0)

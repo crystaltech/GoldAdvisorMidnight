@@ -8,6 +8,7 @@ GAM.UI = GAM.UI or {}
 local Detail = {}
 GAM.UI.MainWindowDetail = Detail
 GAM.UI.MainWindowV2Detail = Detail -- Compatibility alias for pre-refocus callers.
+local Common = GAM.UI.MainWindowCommon
 local VIBreakdownWindow = GAM.UI.VIBreakdownWindow
 local CrushingAnalyzerWindow = GAM.UI.CrushingAnalyzerWindow
 
@@ -19,27 +20,6 @@ local DEFAULT_RULE = { 0.7, 0.57, 0.0, 0.7 }
 local DEFAULT_ITEM_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 
 local function Noop()
-end
-
-local function AddThousandsSeparators(text)
-    local sign, digits, frac = tostring(text or ""):match("^([%-]?)(%d+)(%.?%d*)$")
-    if not digits then
-        return tostring(text or "")
-    end
-    return sign .. digits:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "") .. (frac or "")
-end
-
-local function FormatQuantityValue(value)
-    if value == nil then
-        return "0"
-    end
-    local number = tonumber(value) or 0
-    local rounded = math.floor(number + 0.5)
-    if math.abs(number - rounded) < 0.05 then
-        return AddThousandsSeparators(tostring(rounded))
-    end
-    local text = string.format("%.1f", number):gsub("0+$", ""):gsub("%.$", "")
-    return AddThousandsSeparators(text)
 end
 
 local function GetCommitButtonText()
@@ -377,8 +357,8 @@ function Detail.Render(args)
             bindItemRow(row, display)
             row.qtyEB:Hide()
             row.qtyFS:Show()
-            row.qtyFS:SetText(FormatQuantityValue(reagentMetric.required or 0))
-            row.needFS:SetText(FormatQuantityValue(reagentMetric.needToBuy or 0))
+            row.qtyFS:SetText(Common.FormatQuantity(reagentMetric.required or 0))
+            row.needFS:SetText(Common.FormatQuantity(reagentMetric.needToBuy or 0))
             -- Crafted intermediates are costed through their materials below.
             local priceText = reagentMetric.crafted and "|cff888888—|r"
                 or reagentMetric.unitPrice and formatPrice(reagentMetric.unitPrice) or "|cffff8800—|r"
@@ -414,7 +394,7 @@ function Detail.Render(args)
             local display = getItemDisplayData(outputItem.itemID, outputItem.name)
             row.nameFS:SetText(display.displayText)
             bindItemRow(row, display)
-            row.qtyFS:SetText(outputItem.expectedQty and FormatQuantityValue(outputItem.expectedQtyRaw or outputItem.expectedQty) or "—")
+            row.qtyFS:SetText(outputItem.expectedQty and Common.FormatQuantity(outputItem.expectedQtyRaw or outputItem.expectedQty) or "—")
             row.priceFS:SetText(
                 outputItem.netRevenue and formatPrice(outputItem.netRevenue)
                 or (outputItem.unitPrice and formatPrice(outputItem.unitPrice) or "|cffff8800—|r")
