@@ -315,7 +315,8 @@ local function LogPriceResult(entry, avg, rows, depthComplete)
     local notes = {}
     if lowest and avg >= lowest * 2 then notes[#notes + 1] = "thin market: average far above lowest" end
     if not depthComplete then notes[#notes + 1] = "read to the needed depth only" end
-    local normal, unreliable = GAM.Pricing.UnreliableSale and GAM.Pricing.UnreliableSale(entry.itemID)
+    local normal, unreliable
+    if GAM.Pricing.UnreliableSale then normal, unreliable = GAM.Pricing.UnreliableSale(entry.itemID) end
     if unreliable then notes[#notes + 1] = "unreliable sale price, normal " .. Log.Money(normal) end
     Log.Debug("AHScan: %s lowest %s, %d-unit avg %s, %d listed%s%s", Log.Item(entry.itemID), Log.Money(lowest),
         GAM.C.MARKET_SAMPLE_UNITS or 50, Log.Money(avg), Results.GetListedQuantity(rows),
