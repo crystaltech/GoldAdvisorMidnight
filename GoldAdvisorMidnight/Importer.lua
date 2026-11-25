@@ -278,15 +278,6 @@ function Importer.GetStratsByProfession(profession, patchTag)
     return out
 end
 
-function Importer.GetAllPatchTags()
-    local tags = {}
-    for tag in pairs(stratsByPatch) do
-        tags[#tags + 1] = tag
-    end
-    table.sort(tags)
-    return tags
-end
-
 function Importer.GetAllProfessions(patchTag)
     local profs = {}
     local seen = {}

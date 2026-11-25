@@ -881,34 +881,6 @@ function Stats.GetRecipeKnowledge(strat)
     return result
 end
 
-function Stats.GetCachedCraftersForStrat(strat)
-    local recipeID = NormalizeRecipeID(strat and strat.recipeID)
-    local profileKey = GetProfileKeyForStrat(strat)
-    local _, currentUID, cache = EnsureCache()
-    local rows = {}
-    if not recipeID or type(cache) ~= "table" then return rows end
-
-    for uid, character in pairs(cache.characters or {}) do
-        local snapshot = GetCachedRecipeSnapshot(character, recipeID, profileKey)
-        if snapshot then
-            rows[#rows + 1] = {
-                uid = uid,
-                name = character.name,
-                realm = character.realm,
-                isCurrent = uid == currentUID,
-                capturedAt = GetRecipeValidatedAt(character, recipeID, snapshot),
-                source = snapshot.source,
-            }
-        end
-    end
-    table.sort(rows, function(a, b)
-        if a.isCurrent ~= b.isCurrent then return a.isCurrent end
-        if a.capturedAt ~= b.capturedAt then return a.capturedAt > b.capturedAt end
-        return tostring(a.uid) < tostring(b.uid)
-    end)
-    return rows
-end
-
 function Stats.GetRecipeCacheStatus(strat, staleSeconds)
     local recipeID = NormalizeRecipeID(strat and strat.recipeID)
     local profileKey = GetProfileKeyForStrat(strat)
@@ -1425,19 +1397,6 @@ function Stats.SetManualNodeRank(profession, nodeID, rank, season)
     state.manualOverrides[tonumber(nodeID)] = ClampRank(rank, node.maxRank)
     state.manualUpdatedAt = GetCurrentTimestamp()
     TouchRevision(character, cache, ProfessionKey(profession))
-    return true, nil
-end
-
-function Stats.SetManualNodeRanks(profession, ranks, season)
-    if type(ranks) ~= "table" then
-        return false, "missing-ranks"
-    end
-    for nodeID, rank in pairs(ranks) do
-        local ok, err = Stats.SetManualNodeRank(profession, nodeID, rank, season)
-        if not ok then
-            return false, err
-        end
-    end
     return true, nil
 end
 

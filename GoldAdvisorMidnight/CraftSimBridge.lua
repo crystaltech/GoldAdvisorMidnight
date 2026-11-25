@@ -888,17 +888,6 @@ function Bridge.GetAllProfessionNodeBonuses()
     return result
 end
 
-function Bridge.GetAllProfessionStatSnapshots()
-    local result = {}
-    for _, profDef in ipairs(PROFESSION_DEFS) do
-        local snapshot = BuildProfessionSnapshot(profDef, true)
-        if snapshot then
-            result[profDef.profKey] = snapshot
-        end
-    end
-    return result
-end
-
 function Bridge.GetOpenProfessionStatSnapshots()
     local result = {}
     local recipeData = GetOpenRecipeData()
@@ -932,17 +921,6 @@ function Bridge.GetOpenProfessionStatSnapshots()
         end
     end
     return result
-end
-
-function Bridge.CaptureOpenRecipeStatsV2()
-    local snapshots = Bridge.GetOpenProfessionStatSnapshots()
-    for _, profDef in ipairs(PROFESSION_DEFS) do
-        local snapshot = snapshots and snapshots[profDef.profKey]
-        if snapshot then
-            return snapshot, nil
-        end
-    end
-    return nil, "no-open-craftsim-recipe"
 end
 
 function Bridge.GetCachedProfileStatSnapshots()

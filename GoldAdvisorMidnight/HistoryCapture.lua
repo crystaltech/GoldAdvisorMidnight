@@ -63,13 +63,6 @@ local function Remember(event, added)
     return event
 end
 
--- The oldest waiting entry that is still recent enough to be confirmed.
-local function Pop(list)
-    local now = Clock()
-    while list[1] and now - list[1].at > CONFIRM_SECONDS do table.remove(list, 1) end
-    return table.remove(list, 1)
-end
-
 -- ===== Posts =====
 
 local function ItemAt(location)

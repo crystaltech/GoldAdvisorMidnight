@@ -79,15 +79,6 @@ function Log.AddListener(fn)
     listeners[#listeners + 1] = fn
 end
 
-function Log.RemoveListener(fn)
-    for i = #listeners, 1, -1 do
-        if listeners[i] == fn then
-            table.remove(listeners, i)
-            return
-        end
-    end
-end
-
 function Log.Warn(msg, ...) emit("WARN", msg, ...) end
 function Log.Error(msg, ...) emit("ERROR", msg, ...) end
 

@@ -1497,15 +1497,6 @@ local function GetVisibleFavoriteStrats()
     return favorites
 end
 
-local function HasVisibleFavorites()
-    for _, strat in ipairs(filteredList or {}) do
-        if strat and strat.id and IsFavorite(strat.id) then
-            return true
-        end
-    end
-    return false
-end
-
 ScanVisibleFavoriteStrats = function()
     local L = GetL()
     if not GAM.AHScan then

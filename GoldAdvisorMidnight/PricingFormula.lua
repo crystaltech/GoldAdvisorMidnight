@@ -36,18 +36,6 @@ local function ClampNonNegative(value)
     return n
 end
 
-local function CopyConstants(constants)
-    local source = constants or Formula.DEFAULT_MULTICRAFT_CONSTANTS
-    local copy = {}
-    for key, value in pairs(source) do
-        copy[key] = value
-    end
-    if copy.DEFAULT == nil then
-        copy.DEFAULT = Formula.DEFAULT_MULTICRAFT_CONSTANTS.DEFAULT
-    end
-    return copy
-end
-
 function Formula.GetMulticraftConstant(baseYield, constants)
     local c = constants or Formula.DEFAULT_MULTICRAFT_CONSTANTS
     local exact = c[baseYield]
@@ -55,10 +43,6 @@ function Formula.GetMulticraftConstant(baseYield, constants)
         return Num(exact, Formula.DEFAULT_MULTICRAFT_CONSTANTS.DEFAULT)
     end
     return Num(c.DEFAULT, Formula.DEFAULT_MULTICRAFT_CONSTANTS.DEFAULT)
-end
-
-function Formula.GetDefaultMulticraftConstants()
-    return CopyConstants(Formula.DEFAULT_MULTICRAFT_CONSTANTS)
 end
 
 local function ResolveFormulaInput(input)

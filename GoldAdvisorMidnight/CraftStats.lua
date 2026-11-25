@@ -61,7 +61,6 @@ local function TrackedRecipe(recipeID)
     end
     return trackedRecipes[recipeID]
 end
-function CraftStats.ResetRecipeIndex() trackedRecipes = nil end
 
 -- ===== Live stats for the expectation =====
 -- Read once per recipe and reused until gear, talents, buffs or the recipe
