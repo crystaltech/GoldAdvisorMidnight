@@ -105,9 +105,15 @@ function Plan.InitMail()
     local frame = CreateFrame("Frame")
     for _, event in ipairs({"MAIL_SHOW", "MAIL_INBOX_UPDATE", "MAIL_SUCCESS", "MAIL_FAILED", "MAIL_CLOSED", "BAG_UPDATE_DELAYED"}) do frame:RegisterEvent(event) end
     frame:SetScript("OnEvent", function(_, event, itemID) Plan.OnMailEvent(event, itemID) end)
+    -- Hooks run inside the hooked call: an error must not reach Blizzard's
+    -- mail code or a mail addon collecting the inbox.
     if hooksecurefunc then
-        if TakeInboxItem then hooksecurefunc("TakeInboxItem", Collect) end
-        if AutoLootMailItem then hooksecurefunc("AutoLootMailItem", function(index) Collect(index) end) end
+        if TakeInboxItem then
+            hooksecurefunc("TakeInboxItem", function(index, slot) GAM.Log.Try("Craft Queue mail", Collect, index, slot) end)
+        end
+        if AutoLootMailItem then
+            hooksecurefunc("AutoLootMailItem", function(index) GAM.Log.Try("Craft Queue mail", Collect, index) end)
+        end
     end
 end
 
