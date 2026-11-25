@@ -1629,19 +1629,20 @@ local function OpenAndRefreshSelectedRecipe(strat, reportFailure)
         end
     end)
     if not opened and reportFailure then
+        local L = GetL()
         if reason == "profession-not-known" then
             local status = stats.GetRecipeCacheStatus and stats.GetRecipeCacheStatus(strat) or nil
             local cachedCrafter = status
                 and (status.cachedCrafterName or status.cachedCrafterUID)
                 or nil
             if cachedCrafter then
-                print(string.format(
-                    "|cffff8800[GAM]|r %s is using cached stats from %s. Log into that crafter to refresh this recipe.",
+                print("|cffff8800[GAM]|r " .. string.format((L and L["ERR_RECIPE_CACHED_CRAFTER"])
+                    or "%s is using cached stats from %s. Log into that crafter to refresh this recipe.",
                     tostring(strat.profession or "This profession"),
                     tostring(cachedCrafter)))
             else
-                print(string.format(
-                    "|cffff8800[GAM]|r This character does not know %s. Log into a crafter and select this recipe once to cache its exact stats.",
+                print("|cffff8800[GAM]|r " .. string.format((L and L["ERR_RECIPE_PROFESSION_UNKNOWN"])
+                    or "This character does not know %s. Log into a crafter and select this recipe once to cache its exact stats.",
                     tostring(strat.profession or "this profession")))
             end
         else
