@@ -275,7 +275,8 @@ end
 function Stock.CharacterName()
     local name = UnitName and UnitName("player")
     local realm = GetRealmName and GetRealmName()
-    return name and (realm and (name .. "-" .. realm) or name) or nil
+    -- Forever returns an empty realm name since the 2026-11-20 hotfix.
+    return name and ((realm and realm ~= "") and (name .. "-" .. realm) or name) or nil
 end
 
 Stock.MAIL_WARN_DAYS = 3

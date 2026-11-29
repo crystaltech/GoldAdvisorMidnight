@@ -47,6 +47,7 @@ local function Client(run)
         realm = GetRealmName and GetRealmName(),
         normalizedRealm = GetNormalizedRealmName and GetNormalizedRealmName(),
         realmID = okID and realmID or nil,
+        serverID = GAM.GetServerID and (GAM:GetServerID()),
         region = GetCurrentRegion and GetCurrentRegion(),
         faction = UnitFactionGroup and UnitFactionGroup("player"),
         character = UnitName and UnitName("player"),
@@ -249,6 +250,9 @@ local function Summarize(run)
         Line((counts.commodity or 0) < c.checked, "Commodities: %d of %d scope items in your bags are commodities",
             counts.commodity or 0, c.checked)
     end
+    local client = run.client or {}
+    Line(client.serverID == "Forever", "Server: %s (realm name %q, realm ID %s)", tostring(client.serverID),
+        tostring(client.realm), tostring(client.realmID))
     local m = run.market
     Line(not m.ahOpen, "Market: %s (%s%% cut), realm key %s%s", tostring(m.active),
         tostring(m.ahCut and math.floor(m.ahCut * 100 + 0.5)), tostring(m.realmKey),

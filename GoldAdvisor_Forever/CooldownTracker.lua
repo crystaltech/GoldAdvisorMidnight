@@ -49,12 +49,47 @@ local function SafeNumber(value)
     return number
 end
 
+-- Forever keys characters by player GUID: since the 2026-11-20 hotfix the realm
+-- name is "" (see GAM:GetServerID), so "Name-Realm" no longer tells characters
+-- apart. The realm is kept for the label only when the client still gives one.
 local function CurrentIdentity()
     local name = type(UnitName) == "function" and UnitName("player") or nil
     local realm = type(GetRealmName) == "function" and GetRealmName() or nil
+    if realm == "" then realm = nil end
     name = name or "Unknown"
-    realm = realm or "Unknown"
-    return name .. "-" .. realm, name, realm
+    local guid = type(UnitGUID) == "function" and UnitGUID("player") or nil
+    return guid or (name .. "-" .. (realm or "Unknown")), name, realm
+end
+
+-- Rows saved before the GUID key are keyed "Name-Realm", and blank realm names
+-- left "Name-" rows too. The first time a character is seen by GUID, its
+-- name-keyed rows are folded into the GUID row: tracked recipes are kept from
+-- every row, and for a recipe in more than one row the most recently checked wins.
+local function AdoptNameKeyedRows(characters, uid, name)
+    if characters[uid] or not uid:match("^Player%-") then return end
+    local oldKeys = {}
+    for key, row in pairs(characters) do
+        if type(row) == "table" and not tostring(key):match("^Player%-") and row.name == name then
+            oldKeys[#oldKeys + 1] = key
+        end
+    end
+    if #oldKeys == 0 then return end
+    local tracked, recipes = {}, {}
+    for _, key in ipairs(oldKeys) do
+        local data = type(characters[key].cooldownTracker) == "table" and characters[key].cooldownTracker or {}
+        for recipeID, on in pairs(type(data.tracked) == "table" and data.tracked or {}) do
+            tracked[recipeID] = tracked[recipeID] or on
+        end
+        for recipeID, row in pairs(type(data.recipes) == "table" and data.recipes or {}) do
+            local kept = recipes[recipeID]
+            if not kept or (tonumber(row.lastCheckedAt) or 0) > (tonumber(kept.lastCheckedAt) or 0) then
+                recipes[recipeID] = row
+            end
+        end
+        characters[key] = nil
+    end
+    characters[uid] = { cooldownTracker = { tracked = tracked, recipes = recipes } }
+    GAM.Log.Info("Cooldowns: moved %d saved entries for %s to this character's new key.", #oldKeys, name)
 end
 
 local function EnsureCache()
@@ -69,6 +104,7 @@ local function EnsureCache()
     cache.characters = type(cache.characters) == "table" and cache.characters or {}
 
     local uid, name, realm = CurrentIdentity()
+    AdoptNameKeyedRows(cache.characters, uid, name)
     cache.characters[uid] = type(cache.characters[uid]) == "table" and cache.characters[uid] or {}
     local character = cache.characters[uid]
     character.uid = uid
@@ -159,7 +195,7 @@ function Tracker.GetCharacters()
                 uid = uid,
                 name = name,
                 realm = realm,
-                label = realm and realm ~= "" and (name .. " - " .. realm) or tostring(uid),
+                label = realm and realm ~= "" and (name .. " - " .. realm) or name,
                 isCurrent = uid == currentUID,
                 trackedCount = (function()
                     local count = 0

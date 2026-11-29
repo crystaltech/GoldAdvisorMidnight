@@ -133,15 +133,31 @@ function GAM:GetPatchDB(patchTag)
     return db.patch[patchTag]
 end
 
+-- ===== Server identity =====
+-- Since the 2026-11-20 hotfix Forever returns "" from GetRealmName and 0 from
+-- GetRealmID (to stop layer-picking addons). The player GUID still carries the
+-- server ID (Player-6925-01DA98E5): the same ID for every character on one
+-- megaserver, whatever their home realm, so it identifies the megaserver.
+-- Second value: false for a fallback that may change once the GUID is known.
+function GAM:GetServerID()
+    local guid = UnitGUID and UnitGUID("player")
+    local serverID = guid and guid:match("^Player%-(%d+)%-")
+    if serverID and serverID ~= "0" then return serverID, true end
+    local realm = GetRealmName and GetRealmName()
+    if realm and realm ~= "" then return realm, true end
+    return "Forever", false
+end
+
 -- ===== Realm key =====
 -- Forever: one price book per megaserver market (Alliance, Horde or the
 -- cross-faction Neutral AH). GAM.Market resets the cached key on a switch.
 function GAM:GetRealmKey()
     if self.realmKey then return self.realmKey end
-    local realm  = GetRealmName() or "Unknown"
+    local server, known = self:GetServerID()
     local market = (self.Market and self.Market.GetActive()) or UnitFactionGroup("player") or "Neutral"
-    self.realmKey = realm .. "-" .. market
-    return self.realmKey
+    local key = server .. "-" .. market
+    if known then self.realmKey = key end
+    return key
 end
 
 -- ===== Price cache scoped to realm =====
