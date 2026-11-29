@@ -2,9 +2,9 @@
 
 Gold Advisor Midnight (GAM) is a World of Warcraft Retail addon for comparing Midnight crafting profits with live Auction House prices, then shopping for, crafting, posting and tracking the profitable ones.
 
-It includes 285 commodity strategies across nine professions. Equipment, profession tools, bags, toys, mounts, bind-on-pickup items, and other one-off crafts are intentionally excluded.
+It includes 298 commodity strategies across nine professions. Equipment, profession tools, bags, toys, mounts, bind-on-pickup items, and other one-off crafts are intentionally excluded.
 
-New to GAM? The [Getting Started guide (PDF)](docs/guide/GAM-Getting-Started-Guide.pdf) walks through installing, your first price scan, and your first week, step by step. It is also attached to each release.
+New to GAM? The Getting Started guide (PDF), attached to each [release](https://github.com/crystaltech/GoldAdvisorMidnight/releases), walks through installing, your first price scan, and your first week, step by step.
 
 ## Features
 

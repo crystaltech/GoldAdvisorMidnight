@@ -295,7 +295,7 @@ function Plan.EstimatePurchaseCost(strat, patchTag, result)
     local ok, snapshot = pcall(GAM.Pricing.BuildCraftPlanSnapshot, strat, patchTag, result)
     if not ok or type(snapshot) ~= "table" then return nil end
     for _, node in pairs(snapshot.nodes) do
-        if Plan.PrepareRecipeType then pcall(Plan.PrepareRecipeType, node) end
+        if Plan.PrepareRecipeType then GAM.Log.Try("Craft Queue recipe type", Plan.PrepareRecipeType, node) end
     end
     local projected, projection = pcall(GAM.CraftPlanModel.Project, { snapshot }, Count)
     if not projected then return nil end
@@ -603,14 +603,14 @@ function Plan.Preflight(task)
         local operation = api.GetCraftingOperationInfo(task.node.recipeID, allocation,
             target and C_Item.GetItemGUID(target) or nil, false)
         local quality = operation and (tonumber(operation.craftingQuality) or tonumber(operation.quality))
-        local target = tonumber(task.node.targetQuality)
+        local savedRank = tonumber(task.node.targetQuality)
         if not quality or quality <= 0 then
             return nil, L("WF_NO_OUTPUT_RANK", "Blizzard has not returned an output rank. Reopen this recipe to retry verification."), "open-recipe"
         end
         -- A higher final rank also changes the item whose sale price was used.
-        if not quality or not target or quality ~= target then
+        if not quality or not savedRank or quality ~= savedRank then
             return nil, string.format(L("WF_RANK_MISMATCH", "Saved rank: %s. Current output without Concentration: %s. %s"),
-                tostring(target or L("WF_UNKNOWN", "unknown")), tostring(quality or L("WF_UNKNOWN", "unknown")),
+                tostring(savedRank or L("WF_UNKNOWN", "unknown")), tostring(quality or L("WF_UNKNOWN", "unknown")),
                 task.final and L("WF_EQUIP_OR_READD", "Equip the intended gear or re-add the plan with current recipe stats.")
                     or L("WF_EXACT_RANK_REQUIRED", "The next step requires the exact saved material rank.")), "rank-mismatch"
         end
@@ -692,7 +692,7 @@ Plan.RecordUse = RecordUse
 
 local function EndBatch()
     if not pending then return end
-    pcall(RecordUse, pending)
+    GAM.Log.Try("Craft Queue material use", RecordUse, pending)
     pending = nil
     Data().inFlight = nil
     Notify(L("WF_BATCH_FINISHED", "Batch finished. Remaining requirements now use your current bags and banks."))
@@ -700,7 +700,7 @@ end
 function Plan.OnEvent(event, ...)
     local data = Data()
     if event == "BAG_UPDATE_DELAYED" then
-        if not pending then pcall(Plan.ArchiveFinished) end
+        if not pending then GAM.Log.Try("Craft Queue archive", Plan.ArchiveFinished) end
         if pending and not pending.task.final and pending.confirmed > 0 and not pending.stopping then
             local needed = false
             for _, task in ipairs(Plan.Project().tasks) do
@@ -1011,7 +1011,7 @@ function Plan.Init()
                 -- The interrupted batch's materials: what is missing since it started.
                 local node = plan.nodes and plan.nodes[data.inFlight.nodeKey]
                 if node and data.inFlight.startCounts then
-                    pcall(RecordUse, { confirmed = 1, task = { plan = plan, node = node },
+                    GAM.Log.Try("Craft Queue material use", RecordUse, { confirmed = 1, task = { plan = plan, node = node },
                         startCounts = data.inFlight.startCounts })
                 end
             end

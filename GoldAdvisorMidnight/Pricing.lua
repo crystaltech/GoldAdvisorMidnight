@@ -637,12 +637,6 @@ function Pricing.UnreliableSale(itemID)
     return nil, false
 end
 
--- StoreRaw / GetRawCache — no-ops. Raw AH listings are kept in session-only
--- commodity/item caches in AuctionHouseResults.lua; they are no longer written to the
--- persistent DB to prevent SavedVariables bloat across scans.
-function Pricing.StoreRaw(itemID, sortedRaw)   end
-function Pricing.GetRawCache(itemID) return nil end
-
 -- ===== Manual input prices =====
 -- Off by default (options.manualPricesEnabled). A manual price is kept for this
 -- session only unless options.manualPricesKeep is on; then it is saved in the

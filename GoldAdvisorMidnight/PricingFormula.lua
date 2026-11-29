@@ -5,7 +5,6 @@
 local ADDON_NAME, GAM = ...
 local Formula = {}
 GAM.PricingFormula = Formula
-GAM.PricingV2Formula = Formula -- Compatibility alias for pre-refocus callers.
 
 Formula.DEFAULT_RESOURCEFULNESS_SAVE_BASE = 0.30
 Formula.DEFAULT_MULTICRAFT_CONSTANTS = {
@@ -36,18 +35,6 @@ local function ClampNonNegative(value)
     return n
 end
 
-local function CopyConstants(constants)
-    local source = constants or Formula.DEFAULT_MULTICRAFT_CONSTANTS
-    local copy = {}
-    for key, value in pairs(source) do
-        copy[key] = value
-    end
-    if copy.DEFAULT == nil then
-        copy.DEFAULT = Formula.DEFAULT_MULTICRAFT_CONSTANTS.DEFAULT
-    end
-    return copy
-end
-
 function Formula.GetMulticraftConstant(baseYield, constants)
     local c = constants or Formula.DEFAULT_MULTICRAFT_CONSTANTS
     local exact = c[baseYield]
@@ -55,10 +42,6 @@ function Formula.GetMulticraftConstant(baseYield, constants)
         return Num(exact, Formula.DEFAULT_MULTICRAFT_CONSTANTS.DEFAULT)
     end
     return Num(c.DEFAULT, Formula.DEFAULT_MULTICRAFT_CONSTANTS.DEFAULT)
-end
-
-function Formula.GetDefaultMulticraftConstants()
-    return CopyConstants(Formula.DEFAULT_MULTICRAFT_CONSTANTS)
 end
 
 local function ResolveFormulaInput(input)
@@ -211,11 +194,4 @@ function Formula.YieldMultiplier(result)
     local multiplier = perCraft / baseYield / consumed
     if multiplier < 1 then return 1 end
     return multiplier
-end
-
--- Compatibility entry point for saved settings and third-party callers from
--- the first V2 test branch. Its manual multiplier fields are intentionally no
--- longer used; the CraftSim-derived model above is authoritative.
-function Formula.CalculateFixedInputEquivalent(input)
-    return Formula.CalculateExhaustMaterials(input)
 end

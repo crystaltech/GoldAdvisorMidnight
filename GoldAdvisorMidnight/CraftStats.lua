@@ -61,7 +61,6 @@ local function TrackedRecipe(recipeID)
     end
     return trackedRecipes[recipeID]
 end
-function CraftStats.ResetRecipeIndex() trackedRecipes = nil end
 
 -- ===== Live stats for the expectation =====
 -- Read once per recipe and reused until gear, talents, buffs or the recipe
@@ -281,11 +280,6 @@ end
 local function Count(value)
     local text = tostring(math.floor((tonumber(value) or 0) + 0.5))
     return (text:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
-end
-
-local function Percent(part, whole)
-    if not whole or whole <= 0 then return "-" end
-    return string.format("%.1f%%", part / whole * 100)
 end
 
 -- "as expected" within two standard deviations; nil before enough crafts.

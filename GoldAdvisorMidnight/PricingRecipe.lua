@@ -162,13 +162,6 @@ local function ResolveStartingAmountAndCrafts(strat, active, pdb, craftQty, glob
     return startingAmt, crafts
 end
 
-local function IsVerticalIntegrationEnabled(opts)
-    opts = opts or GetOpts()
-    return (opts.pigmentCostSource == "mill")
-        or (opts.ingotCostSource == "craft")
-        or (opts.boltCostSource == "craft")
-end
-
 BuildCalcContext = function(strat, active, patchTag, craftQty, opts, pdb, ahCut, runtimeOverrides, globalStartingCrafts)
     local profile = BuildProfileContext(strat, opts)
     local startingAmt, crafts = ResolveStartingAmountAndCrafts(
@@ -199,7 +192,7 @@ BuildCalcContext = function(strat, active, patchTag, craftQty, opts, pdb, ahCut,
         fillQty = GAM.C.MARKET_SAMPLE_UNITS or 50,
         -- The UI's single VI toggle flips the legacy source knobs together; pricing
         -- treats that combined state as the authoritative recurse-or-buy decision.
-        chainActive = IsVerticalIntegrationEnabled(opts),
+        chainActive = GAM.IsVerticalIntegrationEnabled(opts or GetOpts()),
         startingAmt = startingAmt,
         crafts = crafts,
         profileDef = profile.profileDef,

@@ -24,32 +24,11 @@ local function GetL()
     return GAM.L or {}
 end
 
-local function AddThousandsSeparators(text)
-    local sign, digits, frac = tostring(text or ""):match("^([%-]?)(%d+)(%.?%d*)$")
-    if not digits then
-        return tostring(text or "")
-    end
-    return sign .. digits:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "") .. (frac or "")
-end
-
-local function FormatQuantityValue(value)
-    if value == nil then
-        return "0"
-    end
-    local number = tonumber(value) or 0
-    local rounded = math.floor(number + 0.5)
-    if math.abs(number - rounded) < 0.05 then
-        return AddThousandsSeparators(tostring(rounded))
-    end
-    local valueText = string.format("%.1f", number):gsub("0+$", ""):gsub("%.$", "")
-    return AddThousandsSeparators(valueText)
-end
-
 local viBreakdownWindow
 local viBreakdownRows = {}
 
 local function FormatTraceCount(value)
-    return (value == nil) and "—" or FormatQuantityValue(value)
+    return (value == nil) and "—" or Common.FormatQuantity(value)
 end
 
 local function GetBreakdownActionText(entry)

@@ -1095,6 +1095,29 @@ function Common.FormatStatPercentValue(value)
     return string.format("%.1f", n)
 end
 
+local function AddThousandsSeparators(text)
+    local sign, digits, frac = tostring(text or ""):match("^([%-]?)(%d+)(%.?%d*)$")
+    if not digits then
+        return tostring(text or "")
+    end
+    return sign .. digits:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "") .. (frac or "")
+end
+
+-- Material and output quantities: "1,234" when within 0.05 of a whole
+-- number, otherwise up to `decimals` places (default 1) without trailing zeros.
+function Common.FormatQuantity(value, decimals)
+    if value == nil then
+        return "0"
+    end
+    local number = tonumber(value) or 0
+    local rounded = math.floor(number + 0.5)
+    if math.abs(number - rounded) < 0.05 then
+        return AddThousandsSeparators(tostring(rounded))
+    end
+    local text = string.format("%." .. tostring(decimals or 1) .. "f", number):gsub("0+$", ""):gsub("%.$", "")
+    return AddThousandsSeparators(text)
+end
+
 function Common.GetFormulaProfiles()
     return (GAM.WorkbookGenerated and GAM.WorkbookGenerated.formulaProfiles) or {}
 end

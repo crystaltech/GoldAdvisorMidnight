@@ -7,7 +7,6 @@
 local ADDON_NAME, GAM = ...
 local MainWindow = {}
 GAM.UI.MainWindow = MainWindow
-GAM.UI.MainWindowV2 = MainWindow -- Compatibility alias for pre-refocus callers.
 local lastScanRefreshAt = 0
 
 -- ===== Layout constants =====
@@ -1150,28 +1149,6 @@ local function FormatStatPercentValue(value)
     return Common.FormatStatPercentValue(value)
 end
 
-local function AddThousandsSeparators(text)
-    local sign, digits, frac = tostring(text or ""):match("^([%-]?)(%d+)(%.?%d*)$")
-    if not digits then
-        return tostring(text or "")
-    end
-    return sign .. digits:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "") .. (frac or "")
-end
-
-local function FormatQuantityValue(value, decimals)
-    if value == nil then
-        return "0"
-    end
-    local number = tonumber(value) or 0
-    local rounded = math.floor(number + 0.5)
-    if math.abs(number - rounded) < 0.05 then
-        return AddThousandsSeparators(tostring(rounded))
-    end
-    local places = decimals or 1
-    local text = string.format("%." .. tostring(places) .. "f", number):gsub("0+$", ""):gsub("%.$", "")
-    return AddThousandsSeparators(text)
-end
-
 local function BindItemRow(frameObj, display)
     frameObj._itemDisplay = display
     frameObj:EnableMouse(display and display.hasSafeLink and display.itemLink and true or false)
@@ -1194,9 +1171,9 @@ end
 local function FormatExpectedOutputTooltip(qty, qtyRaw)
     local raw = tonumber(qtyRaw)
     if raw and math.abs(raw - math.floor(raw + 0.5)) > 0.01 then
-        return FormatQuantityValue(raw, 2)
+        return Common.FormatQuantity(raw, 2)
     end
-    return FormatQuantityValue(qty or 0)
+    return Common.FormatQuantity(qty or 0)
 end
 
 local function ItemRowEnter(self)
@@ -1211,8 +1188,8 @@ local function ItemRowEnter(self)
         GameTooltip:AddLine(" ")
         if tt.kind == "reagent" then
             GameTooltip:AddLine(string.format((L and L["TT_ROW_UNIT_PRICE"]) or "Unit Price: %s", tt.unitPrice and GAM.Pricing.FormatPrice(tt.unitPrice) or "|cffff8800—|r"), 1, 0.82, 0)
-            GameTooltip:AddLine(string.format((L and L["TT_ROW_TOTAL_REQUIRED"]) or "Total Required: %s", FormatQuantityValue(tt.required or 0)), 1, 0.82, 0)
-            GameTooltip:AddLine(string.format((L and L["TT_ROW_NEED_TO_BUY"]) or "Need to Buy: %s", FormatQuantityValue(tt.needToBuy or 0)), 1, 0.82, 0)
+            GameTooltip:AddLine(string.format((L and L["TT_ROW_TOTAL_REQUIRED"]) or "Total Required: %s", Common.FormatQuantity(tt.required or 0)), 1, 0.82, 0)
+            GameTooltip:AddLine(string.format((L and L["TT_ROW_NEED_TO_BUY"]) or "Need to Buy: %s", Common.FormatQuantity(tt.needToBuy or 0)), 1, 0.82, 0)
             GameTooltip:AddLine(string.format((L and L["TT_ROW_FULL_COST"]) or "Full Cost: %s", tt.totalCostFull and GAM.Pricing.FormatPrice(tt.totalCostFull) or "|cff888888—|r"), 1, 0.82, 0)
             if tt.totalCost and tt.totalCostFull and tt.totalCost ~= tt.totalCostFull then
                 GameTooltip:AddLine(string.format((L and L["TT_ROW_BUY_NOW_COST"]) or "Buy Now Cost: %s", GAM.Pricing.FormatPrice(tt.totalCost)), 1, 0.82, 0)
@@ -1497,15 +1474,6 @@ local function GetVisibleFavoriteStrats()
     return favorites
 end
 
-local function HasVisibleFavorites()
-    for _, strat in ipairs(filteredList or {}) do
-        if strat and strat.id and IsFavorite(strat.id) then
-            return true
-        end
-    end
-    return false
-end
-
 ScanVisibleFavoriteStrats = function()
     local L = GetL()
     if not GAM.AHScan then
@@ -1668,13 +1636,13 @@ local function OpenAndRefreshSelectedRecipe(strat, reportFailure)
                 and (status.cachedCrafterName or status.cachedCrafterUID)
                 or nil
             if cachedCrafter then
-                print(string.format(
-                    "|cffff8800[GAM]|r %s is using cached stats from %s. Log into that crafter to refresh this recipe.",
+                print("|cffff8800[GAM]|r " .. string.format((L and L["ERR_RECIPE_CACHED_CRAFTER"])
+                    or "%s is using cached stats from %s. Log into that crafter to refresh this recipe.",
                     tostring(strat.profession or "This profession"),
                     tostring(cachedCrafter)))
             else
-                print(string.format(
-                    "|cffff8800[GAM]|r This character does not know %s. Log into a crafter and select this recipe once to cache its exact stats.",
+                print("|cffff8800[GAM]|r " .. string.format((L and L["ERR_RECIPE_PROFESSION_UNKNOWN"])
+                    or "This character does not know %s. Log into a crafter and select this recipe once to cache its exact stats.",
                     tostring(strat.profession or "this profession")))
             end
         else
@@ -2148,16 +2116,9 @@ local function CloseSelectedDetail()
     RefreshCompactButtonEnabledState()
 end
 
-local function IsVerticalIntegrationEnabled()
-    local opts = GetOpts()
-    return (opts.pigmentCostSource == "mill")
-        or (opts.boltCostSource == "craft")
-        or (opts.ingotCostSource == "craft")
-end
-
 local function ShouldShowVIBreakdown()
     local opts = GetOpts()
-    return (opts.showVIBreakdown and true or false) and IsVerticalIntegrationEnabled()
+    return (opts.showVIBreakdown and true or false) and GAM.IsVerticalIntegrationEnabled(opts)
 end
 
 ShowInlineDetail = function(strat, patchTag)
@@ -3056,7 +3017,7 @@ function MainWindow.ApplyTheme()
     end
     for _, name in ipairs({ "PostingWindow", "HistoryWindow", "CraftPlanWindow" }) do
         local window = GAM.UI[name]
-        if window and window.Refresh then pcall(window.Refresh) end
+        if window and window.Refresh then GAM.Log.Try("Window refresh", window.Refresh) end
     end
 end
 

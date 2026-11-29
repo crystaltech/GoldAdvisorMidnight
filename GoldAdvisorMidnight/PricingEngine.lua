@@ -6,7 +6,6 @@
 local ADDON_NAME, GAM = ...
 local Engine = {}
 GAM.PricingEngine = Engine
-GAM.PricingV2Engine = Engine -- Compatibility alias for pre-refocus callers.
 
 -- Pure chooser kept outside the WoW pricing context so Auto gear behavior is
 -- deterministic and independently regression-testable.

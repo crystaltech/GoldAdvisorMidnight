@@ -1179,11 +1179,3 @@ end
 function SD.IsShown()
     return frame and frame:IsShown()
 end
-
--- ===== Inline panel mode (Phase 5 — stub) =====
--- Called by MainWindow when the right panel is visible.
--- Currently delegates to the floating SD.Show(); full inline rendering
--- (reparented contentHost, 340px layout) will replace this in Phase 5.
-function SD.ShowInPanel(strat, patchTag, panelFrame)
-    SD.Show(strat, patchTag)
-end

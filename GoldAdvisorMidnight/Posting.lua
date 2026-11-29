@@ -68,13 +68,13 @@ local function Changed()
             C_Timer.After(CHANGE_INTERVAL - (now - lastChange), function()
                 changeQueued = false
                 lastChange = Now()
-                for _, callback in ipairs(listeners) do pcall(callback) end
+                for _, callback in ipairs(listeners) do GAM.Log.Try("Posting listener", callback) end
             end)
         end
         return
     end
     lastChange = now
-    for _, callback in ipairs(listeners) do pcall(callback) end
+    for _, callback in ipairs(listeners) do GAM.Log.Try("Posting listener", callback) end
 end
 Posting.Changed = Changed
 
@@ -326,7 +326,7 @@ local function FillBreakEvens()
         fill.next = fill.next + 1
         fill.queued[itemID] = nil
         -- One failing item must not stop the rest (or leave the fill stuck).
-        pcall(Posting.StrategyBreakEven, itemID)
+        GAM.Log.Try("Posting break-even", Posting.StrategyBreakEven, itemID)
     end
     if fill.queue[fill.next] then
         C_Timer.After(0, FillBreakEvens)
@@ -778,8 +778,7 @@ function Posting.ReadOwned()
     session.auctions = list
     session.soldPending = soldPending
     if GAM.HistoryCapture and GAM.HistoryCapture.Settle then
-        local ok, err = pcall(GAM.HistoryCapture.Settle, list, soldIDs)
-        if not ok and GAM.Log and GAM.Log.Warn then GAM.Log.Warn("History settle failed: %s", tostring(err)) end
+        GAM.Log.Try("History settle", GAM.HistoryCapture.Settle, list, soldIDs)
     end
     if GAM.Stock then GAM.Stock.SaveListed(list, soldPending, soldIDs) end
     session.auctionsLoaded, session.auctionsReading, session.readRetries = true, nil, 0
@@ -790,7 +789,7 @@ end
 -- A complete read also lets finished plans move to History.
 function Posting.OnOwnedUpdated()
     if Posting.ReadOwned() and GAM.CraftPlan and GAM.CraftPlan.ArchiveFinished then
-        pcall(GAM.CraftPlan.ArchiveFinished)
+        GAM.Log.Try("Craft Queue archive", GAM.CraftPlan.ArchiveFinished)
     end
 end
 

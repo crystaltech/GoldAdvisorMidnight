@@ -82,18 +82,6 @@ function Catalog.IsStrategyEligible(strategy)
 end
 
 
-function Catalog.GetManifest()
-    return manifest
-end
-
 function Catalog.GetStrategyCount()
     return tonumber(manifest.strategyCount) or 0
-end
-
-function Catalog.GetProfessionCounts()
-    return manifest.professionCounts or {}
-end
-
-function Catalog.GetSourceInfo()
-    return manifest.source or {}
 end

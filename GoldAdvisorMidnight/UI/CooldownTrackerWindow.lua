@@ -129,7 +129,6 @@ local function CreateRow(parent, index)
     row.removeBtn:SetSize(58, 22)
     row.removeBtn:SetPoint("RIGHT", row, "RIGHT", -5, 0)
     row.removeBtn:SetText(L("COOLDOWN_STOP_TRACKING", "Stop"))
-    local common = GAM.UI and GAM.UI.MainWindowCommon
     if common and common.StyleComfortableButton then
         common.StyleComfortableButton(row.removeBtn, false)
     end

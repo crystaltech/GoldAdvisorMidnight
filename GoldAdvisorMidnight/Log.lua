@@ -79,17 +79,35 @@ function Log.AddListener(fn)
     listeners[#listeners + 1] = fn
 end
 
-function Log.RemoveListener(fn)
-    for i = #listeners, 1, -1 do
-        if listeners[i] == fn then
-            table.remove(listeners, i)
-            return
-        end
-    end
-end
-
 function Log.Warn(msg, ...) emit("WARN", msg, ...) end
 function Log.Error(msg, ...) emit("ERROR", msg, ...) end
+
+-- Runs fn in a pcall for a caller that must carry on when it fails (a hook,
+-- a listener, one step of saving data). Returns what pcall returns and never
+-- throws. Each distinct error message is logged once per session as a
+-- warning, at most MAX_MESSAGES_PER_STEP different ones per step, so a
+-- failure on a frequent event cannot flood the log or grow this table.
+local MAX_MESSAGES_PER_STEP = 5
+local reported, reportedPerStep = {}, {}
+local function Report(context, err)
+    local text = tostring(context) .. " failed: " .. tostring(err)
+    if reported[text] then return end
+    local shown = (reportedPerStep[context] or 0) + 1
+    if shown > MAX_MESSAGES_PER_STEP then return end
+    reportedPerStep[context], reported[text] = shown, true
+    if shown == MAX_MESSAGES_PER_STEP then
+        text = text .. " (later different failures of this step are not logged this session)"
+    end
+    emit("WARN", "%s", text)
+end
+local function Finish(context, ok, ...)
+    -- A failure while logging must not reach the protected caller either.
+    if not ok then pcall(Report, context, (...)) end
+    return ok, ...
+end
+function Log.Try(context, fn, ...)
+    return Finish(context, pcall(fn, ...))
+end
 
 function Log.Info(msg, ...)
     if level < CAPTURE_LEVEL.INFO then return end

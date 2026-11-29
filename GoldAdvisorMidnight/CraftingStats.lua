@@ -6,7 +6,6 @@
 local ADDON_NAME, GAM = ...
 local Stats = {}
 GAM.CraftingStats = Stats
-GAM.CraftingStatsV2 = Stats -- Compatibility alias for pre-refocus callers.
 local NodeDisplay = GAM.ProfessionNodeDisplay
 local Cache = assert(GAM.CraftingStatsCache, "CraftingStatsCache must load before CraftingStats")
 local Specialization = assert(
@@ -78,7 +77,7 @@ local professionNodeCaptureListeners = {}
 
 local function NotifyProfessionNodeCapture(profession, state)
     for listener in pairs(professionNodeCaptureListeners) do
-        pcall(listener, profession, CopySerializableTable(state))
+        GAM.Log.Try("Profession node listener", listener, profession, CopySerializableTable(state))
     end
 end
 
@@ -534,7 +533,7 @@ function Stats.SaveSnapshot(snapshot, saveOptions)
         return false, "temporary-buff-active"
     end
     -- Worn items that match a saved gear set fill that set's stats too.
-    pcall(Gear.StoreRecipeStats, snapshot)
+    GAM.Log.Try("Gear set stats", Gear.StoreRecipeStats, snapshot)
     local normalized = CopySnapshot(snapshot)
     if not normalized or not normalized.profileKey then
         return false, "missing-profile"
@@ -756,7 +755,7 @@ function Stats.CaptureOpenRecipeAsGearPreset(mode)
     Stats.SaveSnapshot(snapshot)
     -- Read every other strategy recipe with these items on, so the new set
     -- has exact stats everywhere right away.
-    pcall(Stats.SweepOpenProfession)
+    GAM.Log.Try("Profession stats sweep", Stats.SweepOpenProfession)
     return set, nil, linked
 end
 
@@ -879,34 +878,6 @@ function Stats.GetRecipeKnowledge(strat)
     end
     table.sort(result.learnedBy)
     return result
-end
-
-function Stats.GetCachedCraftersForStrat(strat)
-    local recipeID = NormalizeRecipeID(strat and strat.recipeID)
-    local profileKey = GetProfileKeyForStrat(strat)
-    local _, currentUID, cache = EnsureCache()
-    local rows = {}
-    if not recipeID or type(cache) ~= "table" then return rows end
-
-    for uid, character in pairs(cache.characters or {}) do
-        local snapshot = GetCachedRecipeSnapshot(character, recipeID, profileKey)
-        if snapshot then
-            rows[#rows + 1] = {
-                uid = uid,
-                name = character.name,
-                realm = character.realm,
-                isCurrent = uid == currentUID,
-                capturedAt = GetRecipeValidatedAt(character, recipeID, snapshot),
-                source = snapshot.source,
-            }
-        end
-    end
-    table.sort(rows, function(a, b)
-        if a.isCurrent ~= b.isCurrent then return a.isCurrent end
-        if a.capturedAt ~= b.capturedAt then return a.capturedAt > b.capturedAt end
-        return tostring(a.uid) < tostring(b.uid)
-    end)
-    return rows
 end
 
 function Stats.GetRecipeCacheStatus(strat, staleSeconds)
@@ -1034,7 +1005,7 @@ function Stats.OpenRecipeForStrat(strat, onRefresh, onFailure)
             lastReason = "recipe-not-in-current-profession"
             FinishRequest()
             if type(onFailure) == "function" then
-                pcall(onFailure, lastReason, recipeID)
+                GAM.Log.Try("Recipe stats failure callback", onFailure, lastReason, recipeID)
             end
             return false
         end
@@ -1071,13 +1042,13 @@ function Stats.OpenRecipeForStrat(strat, onRefresh, onFailure)
             if isFinalAttempt then
                 FinishRequest()
                 if type(onFailure) == "function" then
-                    pcall(onFailure, lastReason, recipeID)
+                    GAM.Log.Try("Recipe stats failure callback", onFailure, lastReason, recipeID)
                 end
             end
             return false
         end
         if type(onRefresh) == "function" then
-            pcall(onRefresh, recipeID)
+            GAM.Log.Try("Recipe stats refresh callback", onRefresh, recipeID)
         end
         return true
     end
@@ -1310,7 +1281,7 @@ function Stats.SweepOpenProfession(onDone)
             print("|cffff8800[GAM]|r " .. string.format((GAM.L and GAM.L["MSG_SWEEP_DONE"])
                 or "%s stats updated for %d recipes.", def.name, read))
         end
-        if type(onDone) == "function" then pcall(onDone, saved, read, reason) end
+        if type(onDone) == "function" then GAM.Log.Try("Profession sweep callback", onDone, saved, read, reason) end
     end
     local function Step()
         if generation ~= sweepGeneration then return end
@@ -1354,7 +1325,7 @@ function Stats.SweepOpenProfession(onDone)
                     read = read + 1
                     snapshot.profileKey, snapshot.profession = item.profileKey, def.name
                     snapshot.wornEquipment = worn
-                    pcall(Gear.StoreRecipeStats, snapshot)
+                    GAM.Log.Try("Gear set stats", Gear.StoreRecipeStats, snapshot)
                 end
             end
         end
@@ -1425,19 +1396,6 @@ function Stats.SetManualNodeRank(profession, nodeID, rank, season)
     state.manualOverrides[tonumber(nodeID)] = ClampRank(rank, node.maxRank)
     state.manualUpdatedAt = GetCurrentTimestamp()
     TouchRevision(character, cache, ProfessionKey(profession))
-    return true, nil
-end
-
-function Stats.SetManualNodeRanks(profession, ranks, season)
-    if type(ranks) ~= "table" then
-        return false, "missing-ranks"
-    end
-    for nodeID, rank in pairs(ranks) do
-        local ok, err = Stats.SetManualNodeRank(profession, nodeID, rank, season)
-        if not ok then
-            return false, err
-        end
-    end
     return true, nil
 end
 

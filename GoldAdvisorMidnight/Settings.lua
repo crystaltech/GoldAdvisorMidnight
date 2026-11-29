@@ -1506,7 +1506,7 @@ local function BuildPanel()
         }
         currentOpts.historyDays = historyDaysState.value
         currentOpts.minProfitPerCraft = math.max(0, math.floor(tonumber(ebMinProfit:GetText()) or 0)) * 10000
-        if GAM.CraftHistory and GAM.CraftHistory.Prune then pcall(GAM.CraftHistory.Prune) end
+        if GAM.CraftHistory and GAM.CraftHistory.Prune then GAM.Log.Try("History pruning", GAM.CraftHistory.Prune) end
         if GAM.Posting and GAM.Posting.Changed then GAM.Posting.Changed() end
 
         GAM.Log.SetLevel(currentOpts.debugVerbosity)
@@ -1776,7 +1776,7 @@ end
 -- Opens Settings on one section ("posting", "pricing", ...).
 function SettingsMod.ShowSection(key)
     SettingsMod.Show()
-    if panel and panel._selectSection then pcall(panel._selectSection, key) end
+    if panel and panel._selectSection then GAM.Log.Try("Settings section", panel._selectSection, key) end
 end
 
 function SettingsMod.ShowStandalone()

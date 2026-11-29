@@ -11,10 +11,6 @@ local itemKeyCache  = {}
 local commodityCache = {}
 local itemCache      = {}
 
-local function GetOpts()
-    return (GAM.GetOptions and GAM:GetOptions()) or (GAM.db and GAM.db.options) or {}
-end
-
 local function GetItemKeyDB()
     if GAM.State and GAM.State.GetItemKeyDB then
         return GAM.State.GetItemKeyDB()
@@ -305,15 +301,6 @@ function Results.ComputePriceForQty(itemID, requiredQty)
         local avg, minPrice, maxPrice, count, depth = Results.ComputeStatsForCache(cached, requiredQty)
         local stale = not cached.ts or (time() - cached.ts) > (GAM.C.PRICE_STALE_SECONDS or 600)
         return avg, minPrice, maxPrice, count, stale, depth
-    end
-    if GAM.Pricing and GAM.Pricing.GetRawCache then
-        local raw = GAM.Pricing.GetRawCache(itemID)
-        if raw and #raw > 0 then
-            local avg, minPrice, maxPrice, count, depth = Results.ComputeStatsFromRows(raw, requiredQty)
-            -- Legacy raw rows have no timestamp of their own.
-            local _, stale = GAM.Pricing.GetUnitPrice(itemID)
-            return avg, minPrice, maxPrice, count, stale ~= false, depth
-        end
     end
     return nil
 end
