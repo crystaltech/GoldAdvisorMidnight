@@ -1,0 +1,94 @@
+-- GoldAdvisor_Forever/Market.lua
+-- Which Auction House market prices and the AH cut belong to.
+-- Module: GAM.Market
+--
+-- Forever megaservers have one AH per faction plus a cross-faction neutral AH
+-- in the goblin towns, which takes a higher cut. Each market keeps its own
+-- price book (realm key "<realm>-<Alliance|Horde|Neutral>"). The market is
+-- detected when the AH opens and remembered, so planning away from the AH uses
+-- the last market visited.
+
+local ADDON_NAME, GAM = ...
+local Market = {}
+GAM.Market = Market
+
+-- Forever UiMap IDs (wago UiMap, build 1.60.1.70707) of zones whose AH is the
+-- neutral one: Booty Bay, Gadgetzan, Everlook.
+local NEUTRAL_AH_MAPS = {
+    [1434] = "Stranglethorn Vale",
+    [1446] = "Tanaris",
+    [1452] = "Winterspring",
+}
+
+local function PlayerFaction()
+    local faction = UnitFactionGroup and UnitFactionGroup("player")
+    if faction == "Alliance" or faction == "Horde" then
+        return faction
+    end
+    return "Neutral"
+end
+
+local function CurrentMapChain()
+    local getBest = C_Map and C_Map.GetBestMapForUnit
+    local getInfo = C_Map and C_Map.GetMapInfo
+    local mapID = getBest and getBest("player")
+    local chain = {}
+    while mapID and mapID > 0 and #chain < 8 do
+        chain[#chain + 1] = mapID
+        local info = getInfo and getInfo(mapID)
+        mapID = info and info.parentMapID
+    end
+    return chain
+end
+
+function Market.DetectAtAuctionHouse()
+    for _, mapID in ipairs(CurrentMapChain()) do
+        if NEUTRAL_AH_MAPS[mapID] then
+            return "Neutral"
+        end
+    end
+    return PlayerFaction()
+end
+
+function Market.GetActive()
+    local opts = GAM.db and GAM.db.options
+    local market = opts and opts.activeMarket
+    if market == "Alliance" or market == "Horde" or market == "Neutral" then
+        return market
+    end
+    return PlayerFaction()
+end
+
+function Market.GetCut(market)
+    local cuts = GAM.C.AH_CUT_BY_MARKET or {}
+    return cuts[market or Market.GetActive()] or GAM.C.AH_CUT
+end
+
+-- Switch price book and cut. Returns true when the market changed.
+function Market.SetActive(market)
+    local opts = GAM.db and GAM.db.options
+    if not opts then
+        return false
+    end
+    local previous = Market.GetActive()
+    opts.activeMarket = market
+    opts.ahCut = Market.GetCut(market)
+    GAM.realmKey = nil
+    if previous ~= market then
+        if GAM.State and GAM.State.BumpPriceRevision then
+            GAM.State.BumpPriceRevision()
+        end
+        GAM.Log.Info("Auction House market: %s (%d%% cut).", market, math.floor(opts.ahCut * 100 + 0.5))
+        return true
+    end
+    return false
+end
+
+function Market.OnAuctionHouseShow()
+    Market.SetActive(Market.DetectAtAuctionHouse())
+end
+
+-- Login: keep the remembered market and make sure the cut matches it.
+function Market.Init()
+    Market.SetActive(Market.GetActive())
+end

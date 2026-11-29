@@ -1,0 +1,98 @@
+## Interface: 16001
+## Title: Gold Advisor Forever
+## Category: Professions
+## Notes: Compare WoW: Forever crafting profits with live Auction House prices.
+## Version: 0.1.9-alpha
+## Author: Celaida
+## SavedVariables: GoldAdvisorForeverDB
+## DefaultState: enabled
+## OptionalDeps: TradeSkillMaster
+## X-License: All Rights Reserved
+
+Data\WorkbookGenerated.lua
+Data\CommodityManifest.lua
+Data\ItemRanks.lua
+Data\VendorPricesGenerated.lua
+Constants.lua
+CommodityCatalog.lua
+StrategyModel.lua
+Locale.lua
+Locale\deDE.lua
+Locale\frFR.lua
+Locale\esES.lua
+Locale\esMX.lua
+Locale\ruRU.lua
+Locale\zhCN.lua
+Locale\zhTW.lua
+Locale\koKR.lua
+Locale\itIT.lua
+Locale\ptBR.lua
+Log.lua
+ItemInfoCache.lua
+Core.lua
+Market.lua
+Legacy.lua
+Leveling.lua
+WorldCapture.lua
+QuickBuy.lua
+State.lua
+VendorPrices.lua
+Minimap.lua
+DataBroker.lua
+UI\WindowManager.lua
+UI\StrategyListModel.lua
+UI\StrategyDetailModel.lua
+PricingDerivation.lua
+PricingContract.lua
+PricingFormula.lua
+PricingEngine.lua
+PricingPriceSource.lua
+PricingRecipe.lua
+PricingVerticalIntegration.lua
+CooldownTracker.lua
+Pricing.lua
+PricingFacade.lua
+AuctionHouseResults.lua
+AuctionHouseQuery.lua
+AuctionHouseScan.lua
+Importer.lua
+RecipeAudit.lua
+Data\RecipesGenerated.lua
+Data\RecipesBoE.lua
+Data\LevelingData.lua
+CraftPlanModel.lua
+CraftPlan.lua
+CraftPlanTypes.lua
+CraftPlanMail.lua
+CraftPlanActions.lua
+CraftPlanBudget.lua
+CraftHistory.lua
+CraftHistoryAnalysis.lua
+PostingModel.lua
+Posting.lua
+PostingMail.lua
+HistoryCapture.lua
+Stock.lua
+Diagnostics.lua
+ForeverCheck.lua
+UI\DebugLog.lua
+TSMSaleRate.lua
+UI\MainWindowCommon.lua
+UI\SettingsLayout.lua
+UI\ManualPrice.lua
+Settings.lua
+UI\VIBreakdownPlan.lua
+UI\CraftPlanWindow.lua
+UI\PostingWindow.lua
+UI\HistoryWindow.lua
+UI\VIBreakdownWindow.lua
+UI\CooldownTrackerWindow.lua
+UI\LevelingWindow.lua
+UI\MainWindowDetail.lua
+UI\MainWindowLeftPanel.lua
+UI\MainWindowCenter.lua
+UI\MainWindowShopping.lua
+UI\MainWindowWorkspace.lua
+UI\MainWindow.lua
+UI\StrategyDetail.lua
+API.lua
