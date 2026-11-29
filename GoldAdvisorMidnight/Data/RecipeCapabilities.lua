@@ -50,6 +50,7 @@ GAM.RecipeCapabilities = {
     [1230763] = "MR", -- Sterling Alloy
     [1230764] = "MR", -- Refulgent Repair Hammer
     [1265906] = "M", -- Thalassian Skeleton Key
+    [1291683] = "MR", -- Hunter's Ritual Stone
     -- Cooking
     [1226166] = "MR", -- Farstrider Rations
     [1226168] = "MR", -- Quel'dorei Medley
@@ -92,7 +93,12 @@ GAM.RecipeCapabilities = {
     [1257796] = "MR", -- Silvermoon Parade
     [1259654] = "MR", -- Impossibly Royal Roast
     [1259660] = "MR", -- Flora Frenzy
+    [1295534] = "MR", -- Amani Cornucopia
+    [1295776] = "MR", -- Loa's Gathering
     [1295777] = "MR", -- Feast of Knowledge
+    [1295783] = "MR", -- Venom-Spiced Cutlets
+    [1296418] = "MR", -- Puffer Plate
+    [1296419] = "MR", -- Sweet-And-Sour Skewers
     [1296449] = "R", -- Practically Pork
     [1296450] = "R", -- Plant Protein
     -- Enchanting
@@ -195,6 +201,7 @@ GAM.RecipeCapabilities = {
     [1261895] = "MR", -- Laced Zoomshots
     [1261913] = "MR", -- Weighted Boomshots
     [1261945] = "MR", -- B0P, Curator of Booms
+    [1291687] = "MR", -- Coiled Snake-Eye
     [1305148] = "MR", -- R0CKY-To-Go
     -- Inscription
     [1230016] = "MR", -- Sienna Ink
@@ -267,8 +274,12 @@ GAM.RecipeCapabilities = {
     [1230476] = "MR", -- Sunglass Vial
     [1230477] = "MR", -- Prismatic Focusing Iris
     [1230478] = "MR", -- Stabilizing Gemstone Bandolier
+    [1230500] = "MR", -- Determined Heliotrope
+    [1230501] = "MR", -- Cognitive Heliotrope
+    [1230502] = "MR", -- Enduring Heliotrope
     [1231127] = "R", -- Midnight Prospecting
     [1231132] = "R", -- Midnight Crushing
+    [1291690] = "MR", -- Polished Ammolite
     [1307462] = "R", -- Refine Crystalline Glass |A:Professions-ChatIcon-Quality-12-Tier2:20:20|a
     [1307466] = "R", -- Refine Duskshrouded Stone |A:Professions-ChatIcon-Quality-12-Tier2:20:20|a
     -- Leatherworking
@@ -283,6 +294,7 @@ GAM.RecipeCapabilities = {
     [1237577] = "MR", -- Blessed Pango Charm
     [1237578] = "MR", -- Primal Spore Binding
     [1237579] = "MR", -- Devouring Banding
+    [1291691] = "MR", -- Adorned Fang
     -- Tailoring
     [1227926] = "MR", -- Arcanoweave Bolt
     [1228060] = "MR", -- Sunfire Silk Bolt
@@ -294,4 +306,5 @@ GAM.RecipeCapabilities = {
     [1228974] = "MR", -- Sunfire Silk Spellthread
     [1228975] = "MR", -- Arcanoweave Spellthread
     [1228976] = "MR", -- Bright Linen Spellthread
+    [1288335] = "MR", -- Snakeskin Lining
 }
