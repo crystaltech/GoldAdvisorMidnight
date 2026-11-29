@@ -499,6 +499,44 @@ function Stats.DevSaveAll(label)
         .. " /reload to write the file.", profession, label, #strats, total), nil
 end
 
+-- /gam dev api: the client's own API (Blizzard's global functions, every C_
+-- namespace's functions and the Enum keys) for the simulator's strict mode.
+-- Kept apart from devDumps, which tools/export_dev_dumps.lua reads by
+-- profession; tools/export_dev_api.lua writes this one out.
+local function SortedKeys(t, valueType)
+    local keys = {}
+    for key, value in pairs(t) do
+        if type(key) == "string" and (not valueType or type(value) == valueType) then keys[#keys + 1] = key end
+    end
+    table.sort(keys)
+    return keys
+end
+
+function Stats.DevSaveApi()
+    if type(GAM.db) ~= "table" then return nil, "Saved settings are not loaded yet." end
+    local globals, namespaces, enums, count = {}, {}, {}, 0
+    for name, value in pairs(_G) do
+        if type(name) == "string" then
+            if type(value) == "function" then
+                -- Blizzard's own globals are secure; other addons' are not.
+                if not issecurevariable or issecurevariable(name) then globals[#globals + 1] = name end
+            elseif type(value) == "table" and name:match("^C_") then
+                namespaces[name] = SortedKeys(value, "function")
+                count = count + 1
+            end
+        end
+    end
+    table.sort(globals)
+    for name, values in pairs(type(Enum) == "table" and Enum or {}) do
+        if type(name) == "string" and type(values) == "table" then enums[name] = SortedKeys(values) end
+    end
+    local version, build = GetBuildInfo()
+    GAM.db.devApi = { capturedAt = time and time() or nil, version = version, build = build,
+        globals = globals, namespaces = namespaces, enums = enums }
+    return string.format("Saved the client API of build %s: %d functions, %d C_ namespaces. /reload to write"
+        .. " the file.", tostring(build), #globals, count), nil
+end
+
 local DEV_DUMPS = {
     stats = { title = "Recipe stats", run = function() return Stats.DevDumpRecipeStats("") end },
     statsall = { title = "Recipe stats (all)", run = function() return Stats.DevDumpRecipeStats("all") end },
@@ -510,19 +548,20 @@ function Stats.RunDevCommand(argument)
     sub = tostring(sub or ""):lower()
     if sub == "stats" and tostring(rest):lower() == "all" then sub = "statsall" end
     if sub == "clear" then
-        if type(GAM.db) == "table" then GAM.db.devDumps = nil end
+        if type(GAM.db) == "table" then GAM.db.devDumps, GAM.db.devApi = nil, nil end
         print("|cffff8800[GAM]|r Saved dev dumps cleared.")
         return
     end
-    if sub == "save" then
-        local message, err = Stats.DevSaveAll(rest)
+    if sub == "save" or sub == "api" then
+        local message, err
+        if sub == "save" then message, err = Stats.DevSaveAll(rest) else message, err = Stats.DevSaveApi() end
         print("|cffff8800[GAM]|r " .. tostring(message or err))
         return
     end
     local dump = DEV_DUMPS[sub]
     if not dump then
         print("|cffff8800[GAM]|r Dev commands (profession window open): /gam dev save [label] (everything,"
-            .. " to SavedVariables), /gam dev stats [all], /gam dev nodes, /gam dev clear.")
+            .. " to SavedVariables), /gam dev stats [all], /gam dev nodes, /gam dev clear. Any time: /gam dev api.")
         return
     end
     local text, err = dump.run()
