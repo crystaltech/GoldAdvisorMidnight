@@ -33,7 +33,7 @@ GAM.C = {
     -- Locale/*.lua catalogs stay in the addon for future human review, but every
     -- client shows the English base strings until this is switched back on.
     TRANSLATIONS_ENABLED = false,
-    ADDON_VERSION       = "0.1.10-alpha",
+    ADDON_VERSION       = "0.1.11-alpha",
     DATA_VERSION         = 1,
     STRATEGY_SCHEMA_VERSION = 1,
     DEFAULT_PATCH        = "forever-1",

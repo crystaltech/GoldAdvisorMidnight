@@ -1416,6 +1416,20 @@ RebuildList = function()
     end
 end
 
+-- Bulk price scans leave out strategies the list dims as uncraftable while
+-- the "skip unlearned" option is on. Returns the strategies to scan and how
+-- many were left out.
+local function ScanTargets(list)
+    if GetOpts().scanSkipUncraftable == false then return list, 0 end
+    local targets = {}
+    for _, strat in ipairs(list) do
+        if not GAM.Leveling.CannotCraft(GAM.Leveling.GetRecipeKnowledge(strat)) then
+            targets[#targets + 1] = strat
+        end
+    end
+    return targets, #list - #targets
+end
+
 -- ===== DoScan =====
 local function DoScan(selectedOverride, patchOverride, explicitMode)
     local L = GetL()
@@ -1440,18 +1454,28 @@ local function DoScan(selectedOverride, patchOverride, explicitMode)
         return
     end
     local list = filteredList
-    if mode == "favorites" then
+    if mode == "all" then
+        list = GAM.Importer.GetAllStrats(filterPatch) or {}
+    elseif mode == "favorites" then
         list = {}
         for _, strat in ipairs(GAM.Importer.GetAllStrats(filterPatch) or {}) do
             if IsFavorite(strat.id) then list[#list + 1] = strat end
         end
+    end
+    local skipped
+    list, skipped = ScanTargets(list)
+    if skipped > 0 and #list == 0 then
+        print("|cffff8800[GAM]|r " .. (L and L["MSG_SCAN_ALL_UNLEARNED"]
+            or "Every strategy in this scan scope is dimmed (not learned). Turn off Skip unlearned recipes in the scan menu to scan them."))
+        return
     end
     if mode ~= "all" and #list == 0 then
         print("|cffff8800[GAM]|r No strategies in this scan scope.")
         return
     end
     GAM.AHScan.ResetQueue()
-    if mode == "all" then
+    -- Nothing left out: queue the whole catalog as before.
+    if mode == "all" and skipped == 0 then
         GAM.AHScan.QueueAllStratItems(filterPatch)
     else
         GAM.AHScan.QueueStratListItems(list, filterPatch)
@@ -1484,7 +1508,7 @@ ScanVisibleFavoriteStrats = function()
         return
     end
 
-    local favorites = GetVisibleFavoriteStrats()
+    local favorites = ScanTargets(GetVisibleFavoriteStrats())
     if #favorites == 0 then
         print("|cffff8800[GAM]|r " .. ((L and L["MSG_NO_VISIBLE_FAVORITES_TO_SCAN"]) or "No visible favorites to scan."))
         return
@@ -2315,7 +2339,8 @@ local function BuildLeftPanelContent(L, C, LP)
         doScan = DoScan,
         scanScope = MainWindow.ScanScope,
         getScanContext = function()
-            return #filteredList, rpDetail.currentStrat ~= nil
+            local targets, skipped = ScanTargets(filteredList)
+            return #targets, rpDetail.currentStrat ~= nil, skipped
         end,
         scanSelectedStrat = function()
             ScanSelectedStrategyAction(

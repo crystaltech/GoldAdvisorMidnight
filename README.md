@@ -15,6 +15,7 @@ It is the Forever edition of [Gold Advisor Midnight](https://github.com/crystalt
 ## Features
 
 - Scans live commodity and item prices from the Auction House
+- Dims recipes your character hasn't learned and leaves them out of price scans (untick **Skip unlearned recipes in scans** in the scan menu or under **Settings > Pricing** to scan them too)
 - Calculates material cost, buy-now cost, net revenue, profit, return and break-even price
 - Prices materials for the exact quantity you need, ignoring bait listings and never assuming unlisted items exist
 - Knows Forever's markets: your faction's Auction House and the cross-faction neutral Auction House in the goblin towns, each with its own prices and cut

@@ -855,9 +855,27 @@ function LeftPanelUI.Build(args)
             end)
             scanRows[i] = row
         end
+        -- The same option as Settings' "Skip unlearned recipes in scans".
+        local skipUnlearned = CreateFrame("CheckButton", nil, scanMenu, "UICheckButtonTemplate")
+        skipUnlearned:SetSize(24, 24)
+        skipUnlearned:SetPoint("TOPLEFT", scanMenu, "TOPLEFT", 4, -6 - #scopes * 26)
+        local skipLabel = skipUnlearned:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        skipLabel:SetPoint("LEFT", skipUnlearned, "RIGHT", 2, 0)
+        local skipTitle = GAM.L and GAM.L["OPT_SKIP_UNLEARNED"] or "Skip unlearned recipes in scans"
+        skipLabel:SetText(skipTitle)
+        applyFontSize(skipLabel, 11)
+        attachButtonTooltip(skipUnlearned, skipTitle, GAM.L and GAM.L["OPT_SKIP_UNLEARNED_TIP"]
+            or "Price scans leave out the dimmed strategies: recipes this character hasn't learned, and professions it doesn't have.")
+        skipUnlearned:SetScript("OnClick", function(self)
+            getOpts().scanSkipUncraftable = self:GetChecked() and true or false
+            if panel.refreshScanScope then panel.refreshScanScope() end
+        end)
+        panel.skipUnlearned = skipUnlearned
+        scanMenu:SetHeight(112 + 28)
         local function RefreshScanMenu()
             local count, selected = 0, false
             if args.getScanContext then count, selected = args.getScanContext() end
+            skipUnlearned:SetChecked(getOpts().scanSkipUncraftable ~= false)
             local active = GAM.AHScan and GAM.AHScan.IsScanning and GAM.AHScan.IsScanning()
             scanRows[1]:SetEnabled(not active and count > 0)
             scanRows[2]:SetEnabled(not active)
@@ -984,7 +1002,11 @@ function LeftPanelUI.Build(args)
                 and string.format("Scanning prices: %d / %d items. Click Stop scan to cancel.", done or 0, total) or nil
         end
         panel.refreshScanScope = function()
-            local count = args.getScanContext and args.getScanContext() or 0
+            local count, skipped = 0, 0
+            if args.getScanContext then
+                local _
+                count, _, skipped = args.getScanContext()
+            end
             local active = GAM.AHScan and GAM.AHScan.IsScanning and GAM.AHScan.IsScanning()
             if active then
                 workflowHint:SetText(scanProgress or "Queuing prices... Click Stop scan to cancel.")
@@ -994,7 +1016,8 @@ function LeftPanelUI.Build(args)
                     and "No supported professions detected. Choose professions to scan."
                     or "Choose at least one profession to scan.")
             else
-                workflowHint:SetText(string.format("Scans prices for %d matching strategies.%s", count,
+                workflowHint:SetText(string.format("Scans prices for %d matching strategies%s.%s", count,
+                    (skipped or 0) > 0 and string.format(" (%d unlearned skipped)", skipped) or "",
                     GAM.ahOpen and "" or "  Open the Auction House to scan."))
             end
             RefreshScanMenu()

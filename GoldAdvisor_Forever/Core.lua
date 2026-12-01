@@ -43,6 +43,8 @@ local DB_DEFAULTS = {
         manualPricesKeep    = false,
         -- BoE gear strategies (sold one at a time): off by default.
         includeBoE          = false,
+        -- Price scans skip strategies dimmed as uncraftable (not learned / no profession).
+        scanSkipUncraftable = true,
         -- Per-session panel state
         hasSeenOnboarding   = false,   -- set true after first onboarding dismiss
         leftPanelCollapsed  = false,   -- left panel collapse state

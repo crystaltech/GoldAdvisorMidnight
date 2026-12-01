@@ -195,11 +195,8 @@ function CenterUI.PopulateRow(args, row, strat)
 
     row.nameText:SetText(strat.stratName)
     -- Dim strategies this character cannot craft; the tooltip says why.
-    local stats = GAM.CraftingStats
-    row.knowledge = stats and stats.GetRecipeKnowledge and stats.GetRecipeKnowledge(strat) or nil
-    local cannotCraft = row.knowledge
-        and (row.knowledge.state == "not-learned" or row.knowledge.state == "no-profession")
-    row.nameText:SetAlpha(cannotCraft and 0.45 or 1)
+    row.knowledge = GAM.Leveling.GetRecipeKnowledge(strat)
+    row.nameText:SetAlpha(GAM.Leveling.CannotCraft(row.knowledge) and 0.45 or 1)
 
     local metrics = getListMetric(strat)
     if row.saleRateText then

@@ -515,6 +515,10 @@ local function BuildPanel()
             boeCount))
     cbIncludeBoE:SetChecked(opts.includeBoE == true)
 
+    -- On by default; the scan menu in the main window has the same tick.
+    local cbSkipUnlearned = MakeCheckbox(content, L["OPT_SKIP_UNLEARNED"], L["OPT_SKIP_UNLEARNED_TIP"])
+    cbSkipUnlearned:SetChecked(opts.scanSkipUncraftable ~= false)
+
     -- Manual material prices: off by default, session-only unless saved.
     MakeSectionHeader(content, L["SETTINGS_SECTION_MANUAL_PRICES"])
     local cbManualPrices = MakeCheckbox(content, L["OPT_MANUAL_PRICES"], L["OPT_MANUAL_PRICES_TIP"])
@@ -751,6 +755,7 @@ local function BuildPanel()
             -- The strategy list changes; MainWindow.Refresh below redraws it.
             GAM.Importer.Init()
         end
+        currentOpts.scanSkipUncraftable = cbSkipUnlearned:GetChecked() and true or false
         local manualEnabled = cbManualPrices:GetChecked() and true or false
         if manualEnabled ~= (currentOpts.manualPricesEnabled == true) then
             currentOpts.manualPricesEnabled = manualEnabled
@@ -817,6 +822,7 @@ local function BuildPanel()
         slScale:SetValue(GetOptionValue(o, "uiScale", GAM.C.DEFAULT_UI_SCALE))
         ebGoldReserve:SetText(tostring(ClampReserve(o.goldReservePct)))
         cbIncludeBoE:SetChecked(o.includeBoE == true)
+        cbSkipUnlearned:SetChecked(o.scanSkipUncraftable ~= false)
         cbManualPrices:SetChecked(o.manualPricesEnabled == true)
         cbKeepManualPrices:SetChecked(o.manualPricesKeep == true)
         SyncManualPriceControls()

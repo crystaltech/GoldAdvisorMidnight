@@ -366,6 +366,8 @@ function Leveling.CaptureOpenProfession()
         if ok and type(info) == "table" and info.learned then saved.known[row[1]] = true end
     end
     saved.skill, saved.maxSkill = base.skillLevel, base.maxSkillLevel
+    -- Named here so other characters' strategy rows can say who knows a recipe.
+    saved.characterName = UnitName and UnitName("player") or nil
     saved.updated = time and time() or nil
     if GAM.UI and GAM.UI.LevelingWindow and GAM.UI.LevelingWindow.Refresh then GAM.UI.LevelingWindow.Refresh() end
 end
@@ -373,6 +375,59 @@ end
 function Leveling.Known(profession)
     local saved = Saved(profession)
     return saved and saved.known or {}
+end
+
+-- Whether this character has a profession (nil when the client can't say).
+-- Called for every visible list row, so it reads the skill lines directly.
+local function HasProfession(profession)
+    local line = GAM.C.PROFESSION_SKILL_LINES and GAM.C.PROFESSION_SKILL_LINES[profession]
+    if not line or type(GetProfessions) ~= "function" or type(GetProfessionInfo) ~= "function" then return nil end
+    -- GetProfessions() has nil holes for missing secondary professions; read every slot.
+    -- Skill line first, then name, as MainWindowCommon's "My professions" resolves them.
+    local indices = { GetProfessions() }
+    for i = 1, 6 do
+        if indices[i] then
+            local name, _, _, _, _, _, skillLine = GetProfessionInfo(indices[i])
+            if skillLine == line or name == profession then return true end
+        end
+    end
+    return false
+end
+
+-- Whether this character can craft a strategy's recipe, for the strategy list.
+-- state: "learned", "not-learned" (this profession's window has been opened on
+-- this character), "no-profession", or nil while unknown: a profession never
+-- opened here is not read as "not learned". learnedBy names other characters
+-- whose saved recipes include it.
+function Leveling.GetRecipeKnowledge(strat)
+    local recipeID = strat and tonumber(strat.recipeID)
+    if not recipeID then return nil end
+    local currentKey = CharacterKey()
+    local result = { learnedBy = {}, characterName = UnitName and UnitName("player") or nil }
+    local all = GAM.db and GAM.db.leveling or {}
+    local own = all[currentKey] and all[currentKey][strat.profession]
+    if HasProfession(strat.profession) == false then
+        result.state = "no-profession"
+    elseif own and own.known and own.known[recipeID] then
+        result.state = "learned"
+    elseif own and own.updated then
+        result.state = "not-learned"
+    end
+    for key, character in pairs(all) do
+        local other = key ~= currentKey and character[strat.profession]
+        if other and other.known and other.known[recipeID] and other.characterName then
+            result.learnedBy[#result.learnedBy + 1] = other.characterName
+        end
+    end
+    table.sort(result.learnedBy)
+    return result
+end
+
+-- What the strategy list dims and price scans may skip, from GetRecipeKnowledge:
+-- a recipe this character hasn't learned, or one from a profession it doesn't
+-- have. Unknown counts as craftable.
+function Leveling.CannotCraft(knowledge)
+    return knowledge ~= nil and (knowledge.state == "not-learned" or knowledge.state == "no-profession")
 end
 
 -- Plan from this character's live state.
