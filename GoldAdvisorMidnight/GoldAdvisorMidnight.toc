@@ -1,4 +1,4 @@
-## Interface: 120100, 120105
+## Interface: 120100, 120105, 120107
 ## Title: Gold Advisor Midnight
 ## Category: Professions
 ## Notes: Compare Midnight crafting profits with live Auction House prices.
