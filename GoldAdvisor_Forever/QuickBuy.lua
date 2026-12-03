@@ -504,6 +504,30 @@ local refs = {}
 local vendorOpen, auctionOpen, dismissedContext
 local RefreshContext
 
+-- The game blocks StartCommoditiesPurchase (ADDON_ACTION_BLOCKED, and no
+-- quote ever arrives) when the click making it has already redrawn GAM's
+-- windows and greyed out the clicked button (seen in patch 12.1.7). During a
+-- purchase click, redraws wait and run once after the Auction House call.
+local purchaseClickActive, redrawWaiting = false, false
+
+local function Redraw()
+    RefreshContext(false)
+    if GAM.CraftPlan then GAM.CraftPlan.Notify() end
+end
+
+local function RedrawAfterPurchaseCall(click)
+    purchaseClickActive = true
+    -- Protected so that a failing click cannot leave every later redraw
+    -- waiting; its error is raised again once redraws are released.
+    local ok, err = pcall(click)
+    purchaseClickActive = false
+    if redrawWaiting then
+        redrawWaiting = false
+        Redraw()
+    end
+    if not ok then error(err, 0) end
+end
+
 function QuickBuy.GetContext()
     local merchant = vendorOpen
     if merchant == nil then merchant = MerchantFrame and MerchantFrame:IsShown() end
@@ -702,7 +726,9 @@ local function BuildWindow()
     refs.buy = CreateFrame("Button", GAM.RuntimeName("GAMQuickBuyBtn"), window, "UIPanelButtonTemplate")
     refs.buy:SetSize(154, 26); refs.buy:SetPoint("BOTTOMRIGHT", -12, 10)
     refs.buy:SetScript("OnClick", function()
-        if QuickBuy.GetContext() == "vendor" then controller:ClickVendor() else controller:Click() end
+        RedrawAfterPurchaseCall(function()
+            if QuickBuy.GetContext() == "vendor" then controller:ClickVendor() else controller:Click() end
+        end)
     end)
     local common = GAM.UI and GAM.UI.MainWindowCommon
     if common and common.StyleComfortableButton then common.StyleComfortableButton(refs.buy, true) end
@@ -775,8 +801,7 @@ function QuickBuy.Init()
             GAM.quickBuyState = activeController.state
             GAM.quickBuyList = activeController:GetList()
             RefreshSignature(GAM.quickBuyList)
-            RefreshContext(false)
-            if GAM.CraftPlan then GAM.CraftPlan.Notify() end
+            if purchaseClickActive then redrawWaiting = true else Redraw() end
         end,
     })
     controller:SetList(GAM.quickBuyList)
@@ -831,11 +856,18 @@ function QuickBuy.Toggle()
     end
 end
 
--- Shopping's Buy action is itself the user's purchase click.
-function QuickBuy.Buy()
+-- Shopping's Buy action is itself the user's purchase click. A list given
+-- here (from a material picked in Shopping) replaces the current one. The
+-- window opens after the purchase call; see RedrawAfterPurchaseCall.
+function QuickBuy.Buy(list)
+    QuickBuy.Init()
+    RedrawAfterPurchaseCall(function()
+        if list then QuickBuy.SetList(list) end
+        local context = QuickBuy.GetContext()
+        if context == "vendor" then controller:ClickVendor()
+        elseif context == "auction" then controller:Click() end
+    end)
     QuickBuy.Show()
-    if QuickBuy.GetContext() == "vendor" then return controller:ClickVendor() end
-    if QuickBuy.GetContext() == "auction" then return controller:Click() end
 end
 
 function QuickBuy.Reset()
