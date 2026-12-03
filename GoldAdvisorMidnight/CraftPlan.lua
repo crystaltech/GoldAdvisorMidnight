@@ -928,8 +928,7 @@ function Plan.Buy(itemID)
     end
     local list = Plan.CreateShoppingList(itemID)
     if #list.entries + #list.vendorEntries == 0 then Notify(L("WF_NO_MISSING_MATERIALS", "No missing materials to buy.")); return end
-    GAM.QuickBuy.SetList(list)
-    GAM.QuickBuy.Buy()
+    GAM.QuickBuy.Buy(list)
 end
 -- Extra-crafts plans made before 2026-09-29 copied the finished plan's
 -- material use. Take the parent's use back out, once: the parent is the plan
