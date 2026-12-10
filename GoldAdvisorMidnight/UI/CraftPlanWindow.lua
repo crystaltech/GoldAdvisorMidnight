@@ -53,11 +53,29 @@ end
 local function Report(ok, err)
     if not ok then Plan.Notify(tostring(err or (GAM.L and GAM.L["WF_ACTION_UNAVAILABLE"] or "This action is not available."))) end
 end
+-- The game blocks a craft or purchase (ADDON_ACTION_BLOCKED) when the click
+-- making it has already redrawn GAM's windows (seen in patch 12.1.7). A click
+-- saves the quantity being typed and runs the action it showed with the
+-- window's redraws held, then redraws once.
+local clickActive, refreshWaiting = false, false
+local function RunClick(action, ...)
+    clickActive = true
+    -- Protected so that a failing action cannot leave every later redraw
+    -- held; its error is raised again after the redraw.
+    local ok, err = pcall(function(...)
+        if FinishEditing() then action(...) end
+    end, ...)
+    clickActive = false
+    if refreshWaiting then
+        refreshWaiting = false
+        UI.Refresh()
+    end
+    if not ok then error(err, 0) end
+end
 local function Button(parent, text, width, action)
     local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     button:SetSize(width, 26); button:SetText(text); button:SetScript("OnClick", function(...)
-        if FinishEditing and not FinishEditing() then return end
-        action(...)
+        RunClick(action, ...)
     end)
     local common = GAM.UI.MainWindowCommon
     if common and common.StyleComfortableButton then common.StyleComfortableButton(button, false) end
@@ -104,7 +122,7 @@ local function Row(index)
     row.action = Button(row, "", 100, function() if row.click then row.click() end end)
     row.action:SetScript("OnClick", function()
         local click = row.click
-        if FinishEditing() and click then click() end
+        if click then RunClick(click) else FinishEditing() end
     end)
     row.action:SetPoint("RIGHT", row, "RIGHT", -8, 0)
     row.secondary = Button(row, "", 96, function() if row.other then row.other() end end)
@@ -135,7 +153,7 @@ local function Row(index)
     row:EnableMouse(true)
     row:SetScript("OnMouseDown", function() FinishEditing() end)
     row:SetScript("OnMouseUp", function(_, button)
-        if button == "LeftButton" and row.purchaseItemID and FinishEditing() then Plan.Buy(row.purchaseItemID) end
+        if button == "LeftButton" and row.purchaseItemID then RunClick(Plan.Buy, row.purchaseItemID) end
     end)
     row:SetScript("OnEnter", function()
         if row.itemID then
@@ -199,8 +217,9 @@ function UI.Refresh()
     -- or a bag update could switch from Details to the Craft Queue.
     local onScreen = window and (embedded and window:IsVisible() or (not embedded and window:IsShown()))
     if not onScreen or busyRefresh then return end
+    if clickActive then refreshWaiting = true; return end
     -- Inventory events must not recycle the row underneath a quantity draft.
-    -- The next action commits the draft and then uses the newly rendered queue.
+    -- A click commits the draft before its action (see RunClick).
     if editing then return end
     busyRefresh = true
     local advanceToQueue = false

@@ -641,8 +641,10 @@ function Plan.Craft(task)
     -- Saved: after a /reload or disconnect mid-batch the start counts still
     -- tell what the batch used.
     Data().inFlight = { planID = fresh.plan.id, nodeKey = fresh.node.key, startCounts = pending.startCounts }
-    Notify(L("WF_CRAFTING_NOTICE", "Crafting %s. Each new recipe requires a click.", fresh.node.name))
-    -- Retain the user's hardware event through the actual submission.
+    -- Retain the user's hardware event through the actual submission. The
+    -- game blocks the craft (ADDON_ACTION_BLOCKED) when the click has already
+    -- redrawn GAM's windows (seen in patch 12.1.7), so the "Crafting" notice
+    -- and its redraw come after the call.
     local submitted, failure = pcall(function()
         if fresh.node.craftType == "salvage" then
             C_TradeSkillUI.CraftSalvage(fresh.node.recipeID, amount, target, allocation, false)
@@ -653,6 +655,7 @@ function Plan.Craft(task)
         end
     end)
     if not submitted then pending = nil; Data().inFlight = nil; Notify(tostring(failure)); return false end
+    Notify(L("WF_CRAFTING_NOTICE", "Crafting %s. Each new recipe requires a click.", fresh.node.name))
     return true
 end
 function Plan.OpenRecipe(task)
