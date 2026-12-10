@@ -15,6 +15,10 @@ local host, scroll, content, hint, status, button, header, settingsButton
 local itemRows, auctionRows = {}, {}
 local ahSection, emptyText, otherSection
 local focusBox
+-- The game blocks posts and cancels (ADDON_ACTION_BLOCKED) when the click
+-- making them has already redrawn GAM's windows (seen in patch 12.1.7).
+-- During the button's click, redraws wait for its one redraw at the end.
+local postClickActive = false
 local themed = {}   -- font strings recolored from the theme on each refresh
 local Common = GAM.UI.MainWindowCommon
 
@@ -368,7 +372,7 @@ end
 function UI.Refresh()
     -- Visible, not just shown: the tab stays shown inside a closed window.
     if not host or not host:IsVisible() then return end
-    if focusBox then return end
+    if focusBox or postClickActive then return end
     local posting = GAM.Posting
     local opts = posting.Options()
     local rows = posting.Rows()
@@ -576,10 +580,18 @@ function UI.Embed(parent)
     local common = GAM.UI.MainWindowCommon
     if common and common.StyleComfortableButton then common.StyleComfortableButton(button, true) end
     button:SetScript("OnClick", function()
-        if focusBox then focusBox:ClearFocus() end
-        GAM.Posting.session.message = nil
-        GAM.Posting.DoNext()
+        postClickActive = true
+        -- Protected so that a failing click cannot leave every later redraw
+        -- waiting; its error is raised again after the redraw.
+        local ok, err = pcall(function()
+            -- Leaving a price or quantity box saves its edit before the post.
+            if focusBox then focusBox:ClearFocus() end
+            GAM.Posting.session.message = nil
+            GAM.Posting.DoNext()
+        end)
+        postClickActive = false
         UI.Refresh()
+        if not ok then error(err, 0) end
     end)
     host:SetScript("OnShow", function()
         if GAM.ahOpen then
