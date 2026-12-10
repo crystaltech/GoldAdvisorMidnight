@@ -51,7 +51,7 @@ local function RecipeByName(profession)
     local map = {}
     local data = GAM.LevelingData
     for _, row in ipairs(data and data.recipes[profession] or {}) do
-        local name = data.names[row[1]]
+        local name = data.recipeNames[row[1]]
         if name then map[name:lower()] = row[1] end
     end
     recipeByName[profession] = map

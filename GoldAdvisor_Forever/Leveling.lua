@@ -27,7 +27,7 @@ local RANKS = {
 Leveling.RANKS = RANKS
 Leveling.MAX_SKILL = MAX_SKILL
 
-local function Data() return GAM.LevelingData or { recipes = {}, names = {}, trainers = {} } end
+local function Data() return GAM.LevelingData or { recipes = {}, names = {}, recipeNames = {}, trainers = {} } end
 
 function Leveling.Professions()
     local list = {}
@@ -38,10 +38,15 @@ function Leveling.Professions()
     return list
 end
 
-function Leveling.Name(id)
-    local name = Data().names[id]
-    if not name and C_Item and C_Item.GetItemNameByID then name = C_Item.GetItemNameByID(id) end
-    return name or ("item:" .. tostring(id))
+-- Item and recipe (spell) IDs overlap: name each from its own table.
+function Leveling.Name(itemID)
+    local name = Data().names[itemID]
+    if not name and C_Item and C_Item.GetItemNameByID then name = C_Item.GetItemNameByID(itemID) end
+    return name or ("item:" .. tostring(itemID))
+end
+
+function Leveling.RecipeName(recipeID)
+    return Data().recipeNames[recipeID] or ("recipe:" .. tostring(recipeID))
 end
 
 -- Chance that one craft at `skill` gives a point.
@@ -100,18 +105,70 @@ local function CraftCost(recipe, priceOf)
     return total, missing
 end
 
+local function Recipes(profession)
+    local recipes = {}
+    for _, row in ipairs(Data().recipes[profession] or {}) do recipes[#recipes + 1] = Unpack(row) end
+    return recipes
+end
+
+local function SkillRange(opts)
+    return math.max(1, math.floor(opts.fromSkill or 1)), math.min(MAX_SKILL, math.floor(opts.toSkill or MAX_SKILL))
+end
+
+-- Without recipe items allowed, only known, trainer and seen-at-a-vendor recipes are
+-- planned; when none gives points, a recipe you can buy is named before any other.
+-- Quest recipes are not preferred: many sit behind a specialization or a long chain
+-- (Corruption, Sweet Serenity), so they are only named when nothing can be bought.
+local BASE = { known = true, trainer = true, vendor = true }
+local OBTAINABLE = { known = true, trainer = true, vendor = true, listed = true }
+-- The source sets Plan tries in turn at each skill; false means every source.
+local function SourceTiers(opts)
+    if opts.allowItemRecipes then return { false } end
+    return { BASE, OBTAINABLE, false }
+end
+
+-- How this player gets a recipe, and from what skill it can be learned.
+-- Shared by Plan and ScanItemIDs so a scan covers what the plan can pick.
+local function RecipeRules(opts)
+    local known = opts.known or {}
+    local capture = opts.capture or GAM.WorldCapture
+    local rules = {}
+    -- known, trainer, vendor (a recipe item you have seen for sale), listed (sold by a
+    -- vendor per the recipe source data, not seen yet), quest (a quest reward), drop,
+    -- or item (a recipe item with no known source).
+    function rules.Source(recipe)
+        if known[recipe.recipeID] or recipe.learnSkill == -1 then return "known" end
+        if recipe.recipeItem == 0 then return "trainer" end
+        if capture and capture.VendorRecipe(recipe.recipeItem) then return "vendor" end
+        local kinds = Leveling.RecipeSource(recipe.recipeItem)
+        kinds = kinds and kinds.k or ""
+        if kinds:find("v", 1, true) then return "listed" end
+        if kinds:find("q", 1, true) then return "quest" end
+        if kinds:find("d", 1, true) then return "drop" end
+        return "item"
+    end
+    function rules.LearnSkill(recipe)
+        if known[recipe.recipeID] or recipe.learnSkill == -1 then return 0 end
+        if recipe.learnSkill and recipe.learnSkill > 0 then return recipe.learnSkill end
+        -- Trainer recipes carry no real learn skill in the client. Use the
+        -- skill seen at a trainer; otherwise plan from yellow so nothing is
+        -- planned before it can be learned.
+        local seen = capture and capture.TrainerSkill(recipe.recipeID)
+        if seen then return seen end
+        return recipe.yellow
+    end
+    return rules
+end
+
 -- opts: fromSkill, toSkill, known (recipeID -> true), allowItemRecipes,
 -- overtimeRank, priceOf(itemID), maxSkill (trained cap), charLevel, confidenceZ
 function Leveling.Plan(profession, opts)
     opts = opts or {}
     local priceOf = opts.priceOf or Leveling.DefaultPrice
-    local known = opts.known or {}
     local z = opts.confidenceZ  -- fixed per-step z (tests); normally derived below
     local confidence = opts.confidence or DEFAULT_CONFIDENCE
-    local from = math.max(1, math.floor(opts.fromSkill or 1))
-    local to = math.min(MAX_SKILL, math.floor(opts.toSkill or MAX_SKILL))
-    local recipes = {}
-    for _, row in ipairs(Data().recipes[profession] or {}) do recipes[#recipes + 1] = Unpack(row) end
+    local from, to = SkillRange(opts)
+    local recipes = Recipes(profession)
 
     local costCache, missingCache = {}, {}
     local function Cost(recipe)
@@ -123,37 +180,9 @@ function Leveling.Plan(profession, opts)
         return costCache[id], missingCache[id] or nil
     end
 
-    -- Recipe source for this player: known, trainer, vendor (a recipe item you have seen
-    -- for sale), listed (sold by a vendor per the recipe source data, not seen yet),
-    -- quest (a quest reward), drop, or item (a recipe item with no known source).
     local capture = opts.capture or GAM.WorldCapture
-    local function Source(recipe)
-        if known[recipe.recipeID] or recipe.learnSkill == -1 then return "known" end
-        if recipe.recipeItem == 0 then return "trainer" end
-        if capture and capture.VendorRecipe(recipe.recipeItem) then return "vendor" end
-        local kinds = Leveling.RecipeSource(recipe.recipeItem)
-        kinds = kinds and kinds.k or ""
-        if kinds:find("v", 1, true) then return "listed" end
-        if kinds:find("q", 1, true) then return "quest" end
-        if kinds:find("d", 1, true) then return "drop" end
-        return "item"
-    end
-    -- Without recipe items allowed, only known, trainer and seen-at-a-vendor recipes are
-    -- planned; when none gives points, a recipe you can buy is named before any other.
-    -- Quest recipes are not preferred: many sit behind a specialization or a long chain
-    -- (Corruption, Sweet Serenity), so they are only named when nothing can be bought.
-    local BASE = { known = true, trainer = true, vendor = true }
-    local OBTAINABLE = { known = true, trainer = true, vendor = true, listed = true }
-    local function LearnSkill(recipe)
-        if known[recipe.recipeID] or recipe.learnSkill == -1 then return 0 end
-        if recipe.learnSkill and recipe.learnSkill > 0 then return recipe.learnSkill end
-        -- Trainer recipes carry no real learn skill in the client. Use the
-        -- skill seen at a trainer; otherwise plan from yellow so nothing is
-        -- planned before it can be learned.
-        local seen = capture and capture.TrainerSkill(recipe.recipeID)
-        if seen then return seen end
-        return recipe.yellow
-    end
+    local rules = RecipeRules(opts)
+    local Source, LearnSkill = rules.Source, rules.LearnSkill
 
     -- allowed: set of sources to consider, or nil for every source.
     local function Pick(skill, allowed)
@@ -212,12 +241,12 @@ function Leveling.Plan(profession, opts)
             result.warnings[#result.warnings + 1] = string.format("Skill is capped at %d: train the next rank.", cap)
             break
         end
-        local recipe, unpriced = Pick(skill, not opts.allowItemRecipes and BASE or nil)
-        if not recipe and not opts.allowItemRecipes then
-            -- No trainer or known recipe gives points here: name the cheapest recipe
-            -- item you can buy or earn, else any, so the plan still reaches max.
-            recipe, unpriced = Pick(skill, OBTAINABLE)
-            if not recipe then recipe, unpriced = Pick(skill, nil) end
+        -- When no trainer or known recipe gives points here, name the cheapest
+        -- recipe item you can buy or earn, else any, so the plan still reaches max.
+        local recipe, unpriced
+        for _, allowed in ipairs(SourceTiers(opts)) do
+            recipe, unpriced = Pick(skill, allowed or nil)
+            if recipe then break end
         end
         if not recipe then
             CloseStep()
@@ -310,7 +339,157 @@ function Leveling.Plan(profession, opts)
             cost = unit and unit * totals[id] or nil }
     end
     table.sort(result.materials, function(a, b) return (a.cost or math.huge) > (b.cost or math.huge) end)
+    result.farm = Leveling.FarmPlan(result, opts, priceOf)
     return result
+end
+
+-- ===== Farming =====
+-- A character with a gathering profession can farm some materials instead of
+-- buying them. The plan still picks recipes at market prices (farmed ore could
+-- have been sold); farming only splits the shopping list and the gold to bring.
+
+local function Gathered(itemID)
+    local data = GAM.GatheringData
+    local row = data and data.items[itemID]
+    if not row then return nil end
+    return { profession = row[1], skill = row[2], zones = row[3] }
+end
+
+-- Smelting recipes a character with Mining can use now, by output item: known or
+-- from a trainer, and learnable at its Mining skill.
+local function SmeltRecipes(opts, miningSkill)
+    local byOutput = {}
+    if not miningSkill then return byOutput end
+    local rules = RecipeRules({ known = opts.miningKnown, capture = opts.capture })
+    for _, recipe in ipairs(Recipes("Mining")) do
+        local source = rules.Source(recipe)
+        if recipe.outputItem ~= 0 and not byOutput[recipe.outputItem] and (source == "known" or source == "trainer")
+            and rules.LearnSkill(recipe) <= miningSkill then
+            byOutput[recipe.outputItem] = recipe
+        end
+    end
+    return byOutput
+end
+
+-- opts.gathering: gathering profession -> this character's skill (absent when it
+-- doesn't have it); opts.miningKnown: its known Mining recipes. Returns nil when
+-- nothing on the plan's list can be farmed, else
+--   gather = { { itemID, quantity, profession, skill, zones } } raw materials to gather,
+--   smelt  = { { itemID, quantity, crafts, station } } bars to smelt from them,
+--   buy    = the plan's materials still to buy, plus reagents smelting needs
+--            (forSmelting: how many of an entry are for smelting),
+--   buyCost = gold for `buy` and the plan's vendor recipes (missing prices excluded).
+-- Materials of a gathering profession it has but not the skill for yet get
+-- `gatherAt` on their plan.materials entry; they stay on the buy list.
+function Leveling.FarmPlan(plan, opts, priceOf)
+    local gathering = opts.gathering or {}
+    if not next(gathering) then return nil end
+    local vendor = GAM.C.VENDOR_PRICES or {}
+    local smelt = SmeltRecipes(opts, gathering.Mining)
+
+    local farmable = {}
+    local function CanFarm(itemID)
+        if farmable[itemID] ~= nil then return farmable[itemID] end
+        farmable[itemID] = false  -- guards a recipe loop
+        local ok = false
+        local gathered = Gathered(itemID)
+        if gathered then
+            local have = gathering[gathered.profession]
+            ok = have ~= nil and (gathered.skill == nil or have >= gathered.skill)
+        elseif smelt[itemID] then
+            ok = true
+            local mats = smelt[itemID].mats
+            for i = 1, #mats, 2 do
+                if not (vendor[mats[i]] or CanFarm(mats[i])) then ok = false; break end
+            end
+        end
+        farmable[itemID] = ok
+        return ok
+    end
+
+    local gatherQty, smeltCrafts, extraQty = {}, {}, {}
+    local function Add(map, itemID, quantity) map[itemID] = (map[itemID] or 0) + quantity end
+    local function Expand(itemID, quantity)
+        local recipe = not Gathered(itemID) and smelt[itemID]
+        if not recipe then Add(gatherQty, itemID, quantity); return end
+        local crafts = math.ceil(quantity / math.max(1, recipe.outputQty))
+        Add(smeltCrafts, itemID, crafts)
+        local mats = recipe.mats
+        for i = 1, #mats, 2 do
+            if CanFarm(mats[i]) then Expand(mats[i], mats[i + 1] * crafts)
+            else Add(extraQty, mats[i], mats[i + 1] * crafts) end
+        end
+    end
+
+    local result = { gather = {}, smelt = {}, buy = {}, buyCost = 0 }
+    local buyIndex = {}
+    for _, mat in ipairs(plan.materials) do
+        if not vendor[mat.itemID] and CanFarm(mat.itemID) then
+            Expand(mat.itemID, mat.quantity)
+        else
+            local gathered = Gathered(mat.itemID)
+            if gathered and gathering[gathered.profession] then
+                mat.gatherAt = { profession = gathered.profession, skill = gathered.skill }
+            end
+            result.buy[#result.buy + 1] = mat
+            buyIndex[mat.itemID] = #result.buy
+        end
+    end
+    if not next(gatherQty) then return nil end
+
+    -- Reagents smelting needs that can't be farmed (Coal): add them to the buy
+    -- list, as a new entry so plan.materials keeps the plan's own quantities.
+    for itemID, quantity in pairs(extraQty) do
+        local index = buyIndex[itemID]
+        local planned = index and result.buy[index]
+        local unit = planned and planned.unitPrice or priceOf(itemID)
+        local entry = { itemID = itemID, quantity = (planned and planned.quantity or 0) + quantity, unitPrice = unit,
+            gatherAt = planned and planned.gatherAt, forSmelting = quantity }
+        entry.cost = unit and unit * entry.quantity or nil
+        if index then result.buy[index] = entry else result.buy[#result.buy + 1] = entry end
+    end
+    table.sort(result.buy, function(a, b) return (a.cost or math.huge) > (b.cost or math.huge) end)
+    for _, mat in ipairs(result.buy) do result.buyCost = result.buyCost + (mat.cost or 0) end
+    for _, offer in ipairs(plan.vendorRecipes) do result.buyCost = result.buyCost + (offer.price or 0) end
+
+    for itemID, quantity in pairs(gatherQty) do
+        local gathered = Gathered(itemID)
+        result.gather[#result.gather + 1] = { itemID = itemID, quantity = quantity,
+            profession = gathered.profession, skill = gathered.skill, zones = gathered.zones }
+    end
+    table.sort(result.gather, function(a, b)
+        if a.profession ~= b.profession then return a.profession < b.profession end
+        if (a.skill or 0) ~= (b.skill or 0) then return (a.skill or 0) < (b.skill or 0) end
+        return a.itemID < b.itemID
+    end)
+    for itemID, crafts in pairs(smeltCrafts) do
+        local recipe = smelt[itemID]
+        result.smelt[#result.smelt + 1] = { itemID = itemID, crafts = crafts,
+            quantity = crafts * math.max(1, recipe.outputQty), station = recipe.station, skill = recipe.yellow }
+    end
+    table.sort(result.smelt, function(a, b)
+        if a.skill ~= b.skill then return a.skill < b.skill end
+        return a.itemID < b.itemID
+    end)
+    return result
+end
+
+-- Gathering skills of this character (profession -> skill), from its profession list.
+function Leveling.GatheringSkills()
+    local skills = {}
+    local lines = GAM.GatheringData and GAM.GatheringData.skillLines or {}
+    if type(GetProfessions) ~= "function" or type(GetProfessionInfo) ~= "function" then return skills end
+    -- GetProfessions() has nil holes for missing secondary professions; read every slot.
+    local indices = { GetProfessions() }
+    for i = 1, 6 do
+        if indices[i] then
+            local name, _, skillLevel, _, _, _, skillLine = GetProfessionInfo(indices[i])
+            for profession, line in pairs(lines) do
+                if (skillLine == line or name == profession) and skillLevel then skills[profession] = skillLevel end
+            end
+        end
+    end
+    return skills
 end
 
 -- ===== Live player data =====
@@ -430,8 +609,8 @@ function Leveling.CannotCraft(knowledge)
     return knowledge ~= nil and (knowledge.state == "not-learned" or knowledge.state == "no-profession")
 end
 
--- Plan from this character's live state.
-function Leveling.PlanForPlayer(profession, extra)
+-- Plan options from this character's live state, plus `extra`.
+function Leveling.PlayerOptions(profession, extra)
     local skill, maxSkill = Leveling.LiveSkill(profession)
     local opts = {
         fromSkill = skill and math.max(1, skill) or 1,
@@ -439,20 +618,70 @@ function Leveling.PlanForPlayer(profession, extra)
         known = Leveling.Known(profession),
         overtimeRank = GAM.Legacy and GAM.Legacy.GetWorkingOvertimeRank and GAM.Legacy.GetWorkingOvertimeRank() or 0,
         charLevel = UnitLevel and UnitLevel("player") or nil,
+        gathering = Leveling.GatheringSkills(),
     }
+    -- Read only with Mining: Known() saves an empty entry for a profession it reads.
+    if opts.gathering.Mining then opts.miningKnown = Leveling.Known("Mining") end
     for k, v in pairs(extra or {}) do opts[k] = v end
+    return opts, skill ~= nil
+end
+
+-- Plan from this character's live state.
+function Leveling.PlanForPlayer(profession, extra)
+    local opts, hasProfession = Leveling.PlayerOptions(profession, extra)
     local plan = Leveling.Plan(profession, opts)
-    plan.hasProfession = skill ~= nil
+    plan.hasProfession = hasProfession
     return plan
 end
 
--- Every material any recipe of this profession uses, for a price scan.
+-- Every material any recipe of this profession uses.
 function Leveling.MaterialIDs(profession)
     local seen, ids = {}, {}
     for _, row in ipairs(Data().recipes[profession] or {}) do
         local mats = row[9]
         for i = 1, #mats, 2 do
             if not seen[mats[i]] then seen[mats[i]] = true; ids[#ids + 1] = mats[i] end
+        end
+    end
+    return ids
+end
+
+-- Materials a price scan needs for a plan with these opts (as Plan takes them):
+-- those of every recipe Plan could pick at some skill from fromSkill on, under
+-- the same source tiers. Recipes the player has passed, cannot learn yet, or
+-- would only be named when cheaper ones exist are left out, which is most of a
+-- profession's materials. Vendor-priced materials need no scan.
+function Leveling.ScanItemIDs(profession, opts)
+    opts = opts or {}
+    local from, to = SkillRange(opts)
+    local rules = RecipeRules(opts)
+    local recipes = Recipes(profession)
+    local sources, learnAt = {}, {}
+    for index, recipe in ipairs(recipes) do
+        sources[index], learnAt[index] = rules.Source(recipe), rules.LearnSkill(recipe)
+    end
+    local wanted = {}
+    for skill = from, to - 1 do
+        for _, allowed in ipairs(SourceTiers(opts)) do
+            local found = false
+            for index, recipe in ipairs(recipes) do
+                if (not allowed or allowed[sources[index]]) and learnAt[index] <= skill
+                    and Leveling.Chance(skill, recipe.yellow, recipe.grey, opts.overtimeRank) > 0 then
+                    wanted[index], found = true, true
+                end
+            end
+            if found then break end
+        end
+    end
+    local vendor = GAM.C.VENDOR_PRICES or {}
+    local seen, ids = {}, {}
+    for index, recipe in ipairs(recipes) do
+        if wanted[index] then
+            local mats = recipe.mats
+            for i = 1, #mats, 2 do
+                local id = mats[i]
+                if not seen[id] and not vendor[id] then seen[id] = true; ids[#ids + 1] = id end
+            end
         end
     end
     return ids

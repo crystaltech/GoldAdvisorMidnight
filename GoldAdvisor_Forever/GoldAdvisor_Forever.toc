@@ -2,7 +2,7 @@
 ## Title: Gold Advisor Forever
 ## Category: Professions
 ## Notes: Compare WoW: Forever crafting profits with live Auction House prices.
-## Version: 0.1.12-alpha
+## Version: 0.1.13-alpha
 ## Author: Celaida
 ## SavedVariables: GoldAdvisorForeverDB
 ## DefaultState: enabled
@@ -60,6 +60,7 @@ RecipeAudit.lua
 Data\RecipesGenerated.lua
 Data\RecipesBoE.lua
 Data\LevelingData.lua
+Data\GatheringData.lua
 CraftPlanModel.lua
 CraftPlan.lua
 CraftPlanTypes.lua

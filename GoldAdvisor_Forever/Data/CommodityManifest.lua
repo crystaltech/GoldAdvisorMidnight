@@ -18,7 +18,7 @@ GAM.CommodityManifest = {
     ["Mining"] = 17,
     ["Tailoring"] = 10,
   },
-  source = { wago = { build = "1.60.1.70959", product = "wowf" } },
+  source = { wago = { build = "1.60.1.71346", product = "wowf" } },
   itemIDs = {
     [118] = true,
     [159] = true,
@@ -807,7 +807,7 @@ GAM.CommodityManifest = {
     [286152] = true,
   },
   -- BoE gear outputs (per-item auctions), used only with Include BoE gear on.
-  boeStrategyCount = 1088,
+  boeStrategyCount = 1089,
   boeItemIDs = {
     [2300] = true,
     [2302] = true,
@@ -1775,6 +1775,7 @@ GAM.CommodityManifest = {
     [273949] = true,
     [273950] = true,
     [273951] = true,
+    [274490] = true,
     [275604] = true,
     [275605] = true,
     [275606] = true,
