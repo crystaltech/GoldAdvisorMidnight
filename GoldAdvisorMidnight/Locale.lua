@@ -582,6 +582,7 @@ L["WF_DETAIL_BREAK_EVEN_BATCH_TIP"] = "Total gross sale value needed to recover 
 -- Profession sets and market-depth checks.
 L["WF_EQUIP_SAVED_SET"] = "Equip saved profession set"
 L["WF_GEAR_REQUIRED"] = "Equip the saved %s set on %s, then retry."
+L["WF_GEAR_SET_SAVED_AGAIN"] = "The saved %s set was saved again since this plan was made. Use current setup to plan with it."
 L["WF_GEAR_STATS_CHANGED"] = "Live recipe stats differ from this estimate. Use current setup before crafting."
 L["WF_GEAR_UNVERIFIED"] = "Save this profession's equipment set, then use current setup."
 L["WF_SHORT_MARKET"] = "Only %d listed on the Auction House; %d needed. The rest may cost more or be unavailable."

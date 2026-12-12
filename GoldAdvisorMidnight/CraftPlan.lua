@@ -550,11 +550,16 @@ function Plan.Preflight(task)
     local info = api.GetRecipeInfo(task.node.recipeID)
     if not info or not info.learned then return nil, L("WF_RECIPE_UNKNOWN", "Open this recipe on a character who knows it.") end
     local gear = GAM.CraftingStatsGear
+    local gearName = task.node.gearMode == "multicraft" and L("GEAR_MODE_MC", "Multicraft") or L("GEAR_MODE_RES", "Resourcefulness")
+    if task.node.gearRequirement and gear and gear.IsSavedAgain(
+            task.node.gearRequirement, task.node.recipeID, task.node.statProfileKey) then
+        return nil, L("WF_GEAR_SET_SAVED_AGAIN", "The saved %s set was saved again since this plan was made. Use current setup to plan with it.",
+            gearName), "setup-mismatch"
+    end
     if task.node.gearRequirement and (not gear or not gear.IsEquipped(
             task.node.gearRequirement, task.node.recipeID, task.node.statProfileKey)) then
         return nil, L("WF_GEAR_REQUIRED", "Equip the saved %s set on %s, then retry.",
-            task.node.gearMode == "multicraft" and L("GEAR_MODE_MC", "Multicraft") or L("GEAR_MODE_RES", "Resourcefulness"),
-            task.node.gearRequirement.uid), "gear-required"
+            gearName, task.node.gearRequirement.uid), "gear-required"
     end
     if info.disabled or info.craftable == false then return nil, info.disabledReason or L("WF_RECIPE_UNAVAILABLE", "Recipe is unavailable here.") end
     if info.isRecraft then
@@ -670,7 +675,8 @@ function Plan.EquipGear(task)
     local gear = GAM.CraftingStatsGear
     if not (gear and gear.Equip) then return end
     local ok, done, message = pcall(gear.Equip, node.gearRequirement, node.recipeID, node.statProfileKey)
-    Notify(ok and message or tostring(done))
+    -- The queue shows this result in place of its equip instruction.
+    Notify(ok and message or tostring(done), "equip")
 end
 function Plan.Stop()
     if not pending then return end

@@ -61,6 +61,37 @@ function Gear.ReadEquipment(recipeID, profileKey)
     return { profession = profession, slots = equipment, signature = table.concat(signature, ";") }
 end
 
+-- An item string also carries the wearer's level and current specialization
+-- (item:id:enchant:gem1:gem2:gem3:gem4:suffix:unique:LEVEL:SPEC:...), which
+-- change while the same items stay on. Sets and plans store signatures as
+-- read, so the comparison leaves those two fields out.
+local ITEM_LEVEL_FIELD, ITEM_SPEC_FIELD = 10, 11 -- counting "item" as field 1
+
+local function StableItemString(itemString)
+    local fields = {}
+    for field in (itemString .. ":"):gmatch("([^:]*):") do fields[#fields + 1] = field end
+    if #fields >= ITEM_SPEC_FIELD then fields[ITEM_LEVEL_FIELD], fields[ITEM_SPEC_FIELD] = "", "" end
+    return table.concat(fields, ":")
+end
+
+-- Signature entries are "slot:GUID:itemString" (an empty slot has no item string).
+local function StableSignature(signature)
+    local entries = {}
+    for entry in signature:gmatch("[^;]+") do
+        local slotAndGuid, itemString = entry:match("^([^:]*:[^:]*:)(.*)$")
+        if slotAndGuid and itemString ~= "" then entry = slotAndGuid .. StableItemString(itemString) end
+        entries[#entries + 1] = entry
+    end
+    return table.concat(entries, ";")
+end
+
+-- True when two equipment signatures name the same items in the same slots,
+-- with the same enchants, gems, upgrades and crafting quality.
+function Gear.SameEquipment(signature, other)
+    if type(signature) ~= "string" or type(other) ~= "string" then return false end
+    return signature == other or StableSignature(signature) == StableSignature(other)
+end
+
 function Gear.GetSet(character, recipeID, profileKey, mode)
     local profession = Gear.Profession(recipeID, profileKey)
     local sets = character and character.professionGear and character.professionGear[profession]
@@ -114,8 +145,8 @@ function Gear.CaptureSet(snapshot, mode)
     -- old items unless the user updates it too.
     local otherMode = mode == "multicraft" and "resourcefulness" or "multicraft"
     local other = sets[otherMode]
-    local linked = old and other and old.signature ~= equipment.signature
-        and other.signature == old.signature and otherMode or nil
+    local linked = old and other and not Gear.SameEquipment(old.signature, equipment.signature)
+        and Gear.SameEquipment(other.signature, old.signature) and otherMode or nil
     sets[mode] = equipment
     Cache.TouchRevision(character, cache, equipment.profession)
     return equipment, nil, linked
@@ -171,7 +202,7 @@ function Gear.StoreRecipeStats(snapshot)
     for _, mode in ipairs({ "multicraft", "resourcefulness" }) do
         local set = sets[mode]
         if type(set) == "table" and set.profession == equipment.profession
-                and set.signature == equipment.signature then
+                and Gear.SameEquipment(set.signature, equipment.signature) then
             set.recipes = type(set.recipes) == "table" and set.recipes or {}
             local old = set.recipes[key]
             local entry = {
@@ -258,7 +289,7 @@ function Gear.Describe(character, recipeID, profileKey, mode, current)
     end
     local equipped
     if current and current.profession == set.profession then
-        equipped = current.signature == set.signature
+        equipped = Gear.SameEquipment(current.signature, set.signature)
     end
     return {
         capturedAt = set.capturedAt,
@@ -276,7 +307,17 @@ function Gear.IsEquipped(requirement, recipeID, profileKey)
     if not requirement or uid ~= requirement.uid then return false end
     local equipment = Gear.ReadEquipment(recipeID, profileKey)
     return equipment and equipment.profession == requirement.profession
-        and equipment.signature == requirement.signature or false
+        and Gear.SameEquipment(equipment.signature, requirement.signature) or false
+end
+
+-- True when this character saved the requirement's set again, with other
+-- items, after a plan copied it. The plan was priced with the old set, and
+-- Equip cannot bring the old items back, so the plan needs the current setup.
+function Gear.IsSavedAgain(requirement, recipeID, profileKey)
+    local character, uid = Cache.Ensure()
+    if not requirement or not requirement.mode or uid ~= requirement.uid then return false end
+    local set = Gear.GetSet(character, recipeID, profileKey, requirement.mode)
+    return set ~= nil and not Gear.SameEquipment(set.signature, requirement.signature)
 end
 
 local function T(key, fallback, ...)
