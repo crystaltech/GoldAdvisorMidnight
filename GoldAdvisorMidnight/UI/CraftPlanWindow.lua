@@ -534,7 +534,8 @@ function UI.Refresh()
                 end
             elseif reason == "gear-required" then
                 label, action = L("WF_EQUIP_SAVED_SET", "Equip saved profession set"), function() Plan.EquipGear(nextTask) end
-                status:SetText(amount)
+                -- After a click, say what Equip did (moved, missing, changed items).
+                status:SetText(Plan.messageKind == "equip" and Plan.message or amount)
             elseif reason == "setup-mismatch" then
                 label, action = (GAM.L and GAM.L["WF_USE_SETUP"] or "Use current setup"), function() Report(Plan.RefreshStrategy(nextTask.plan)) end
                 status:SetText(amount)

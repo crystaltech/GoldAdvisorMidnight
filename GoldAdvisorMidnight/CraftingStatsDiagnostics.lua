@@ -387,7 +387,7 @@ function Stats.DevDumpGear(strats)
         local set = character and Gear.GetSet(character, probe.recipeID, profileKey, mode)
         local state = "not saved"
         if set then
-            state = (equipment and set.signature == equipment.signature) and "EQUIPPED" or "saved, not equipped"
+            state = (equipment and Gear.SameEquipment(set.signature, equipment.signature)) and "EQUIPPED" or "saved, not equipped"
             if state == "EQUIPPED" then matches[#matches + 1] = mode end
             local stats = set.stats or {}
             state = string.format("%s (saved on recipe %s: mc %s, res %s)", state, tostring(set.recipeID),

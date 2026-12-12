@@ -702,7 +702,7 @@ end
 function Stats.GetAutoGearPresetModes(strat)
     local available, crafters = Stats.GetAvailableGearPresetModes(strat)
     local mc, res = crafters.multicraft, crafters.resourcefulness
-    if not (mc and res and mc.signature and mc.uid == res.uid and mc.signature == res.signature) then
+    if not (mc and res and mc.signature and mc.uid == res.uid and Gear.SameEquipment(mc.signature, res.signature)) then
         return available
     end
     local resNewer = (tonumber(res.capturedAt) or 0) > (tonumber(mc.capturedAt) or 0)
