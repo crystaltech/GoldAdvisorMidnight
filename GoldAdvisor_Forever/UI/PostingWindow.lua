@@ -70,15 +70,12 @@ local function Text(parent, size, template)
     return fs
 end
 
--- Parses "52.40", "52", "52g 40s" or "40s" into copper.
-function UI.ParseMoney(text)
-    text = tostring(text or ""):lower():gsub(",", ".")
-    local g, s = text:match("^%s*(%d+)%s*g%s*(%d*)%s*s?%s*$")
-    if g then return tonumber(g) * 10000 + (tonumber(s) or 0) * 100 end
-    s = text:match("^%s*(%d+)%s*s%s*$")
-    if s then return tonumber(s) * 100 end
-    local value = tonumber(text)
-    return value and math.floor(value * 10000 + 0.5) or nil
+-- A price for the edit box, exact to the copper: "12g34s5c", "1s65c", "7c".
+-- Pricing.ParseMoneyText reads it back.
+local function PriceText(copper)
+    local gold, silver = math.floor(copper / 10000), math.floor(copper % 10000 / 100)
+    local rest = copper % 100
+    return (gold > 0 and gold .. "g" or "") .. (silver > 0 and silver .. "s" or "") .. (rest > 0 and rest .. "c" or "")
 end
 
 -- ===== Tooltips =====
@@ -168,7 +165,7 @@ local function RowTip(owner, row, part)
         if t2 then lines[#lines + 1] = { L("PT_NEXT_PRICE", "Next price"), Money(t2.price) .. " · " .. L("PT_LISTED", "%d listed", t2.qty) } end
         lines[#lines + 1] = { L("PT_PRICES_FROM", "Prices from"), Age(row.ts) .. (row.refreshing and (" " .. L("PT_REFRESHING", "(refreshing)")) or "") }
         return Tip(owner, L("PT_PRICE_EACH", "Price each"), lines,
-            L("PT_TIP_PRICE_NOTE", "Starts at the lowest listing; GAM never undercuts. At an equal price the newest listing sells first. Type gold, e.g. 52.40."))
+            L("PT_TIP_PRICE_NOTE", "Starts at the lowest listing; GAM never undercuts. At an equal price the newest listing sells first. Type gold, silver and copper, e.g. 1g 20s 5c, or just gold, e.g. 52.40."))
     elseif part == "qty" then
         return Tip(owner, L("PT_QUANTITY", "Quantity"), {
             { L("PT_IN_BAGS", "In bags"), row.bags },
@@ -325,12 +322,12 @@ local function ItemRow(index)
         UI.Refresh()
     end)
     Hover(row.qty, function(self) RowTip(self, row.data, "qty") end)
-    row.price = EditBox(row, 62, false); row.price:SetPoint("RIGHT", row.qty, "LEFT", -8, 0)
+    row.price = EditBox(row, 74, false); row.price:SetPoint("RIGHT", row.qty, "LEFT", -8, 0)
     row.price:SetScript("OnEditFocusLost", function(self)
         focusBox = nil
         if not self.cancel then
-            local copper = UI.ParseMoney(self:GetText())
-            if copper and copper > 0 then GAM.Posting.SetEdit(row.data.itemID, "price", GAM.Posting.RoundPrice(copper)) end
+            local copper = GAM.Pricing.ParseMoneyText(self:GetText())
+            if copper and copper > 0 then GAM.Posting.SetEdit(row.data.itemID, "price", copper) end
         end
         self.cancel = nil
         UI.Refresh()
@@ -419,7 +416,7 @@ function UI.Refresh()
         local editable = data.bags > 0
         row.price:SetShown(editable); row.qty:SetShown(editable); row.max:SetShown(editable)
         if editable then
-            row.price:SetText(data.price and string.format("%.2f", data.price / 10000) or "")
+            row.price:SetText(data.price and PriceText(data.price) or "")
             row.qty:SetText(tostring(data.qty))
             row.max:SetEnabled(data.qty ~= data.bags)
         end
@@ -493,7 +490,7 @@ function UI.Refresh()
     local message = posting.session.message
     status:SetText((message and (Common.ThemeHex("accent") .. message .. "|r\n") or "") .. (#parts > 0 and table.concat(parts, "\n") or (#rows > 0 and L("PT_NOTHING_TICKED", "Nothing ticked.") or "")))
     local total = toPost + toCancel
-    local kind, target = posting.NextAction(rows, showAuctions and auctions or {})
+    local kind, target = posting.NextAction(rows, auctions)
     local label
     if posting.IsBusy() then label = L("PT_WAITING", "Waiting for the Auction House...")
     elseif not GAM.ahOpen then label = L("PT_OPEN_AH_BUTTON", "Open the Auction House")
@@ -545,7 +542,7 @@ function UI.Embed(parent)
     local item = Themed(Text(header, 10), "accent"); item:SetText(L("PT_ITEM", "Item")); item:SetPoint("LEFT", 24, 0)
     Head(L("PT_EST_PROFIT", "Est. profit"), -22, 82)
     Head(L("PT_QTY", "Qty"), -114, 80, "CENTER")
-    Head(L("PT_PRICE", "Price"), -200, 62)
+    Head(L("PT_PRICE", "Price"), -200, 74)
     scroll = CreateFrame("ScrollFrame", nil, host, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
     scroll:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -24, 76)

@@ -278,7 +278,7 @@ end
 function Results.StoreCommodityRows(itemID, rows, targetQty, full)
     if not rows or #rows == 0 then return nil end
     local cached = { prices = rows, ts = time(), full = full }
-    commodityCache[itemID] = cached
+    commodityCache[itemID], itemCache[itemID] = cached, nil
     if GAM.State and GAM.State.BumpPriceRevision then GAM.State.BumpPriceRevision(itemID) end
     return Results.ComputeStatsForCache(cached, targetQty)
 end
@@ -286,9 +286,18 @@ end
 function Results.StoreItemRows(itemID, rows, targetQty, full)
     if not rows or #rows == 0 then return nil end
     local cached = { prices = rows, ts = time(), full = full }
-    itemCache[itemID] = cached
+    itemCache[itemID], commodityCache[itemID] = cached, nil
     if GAM.State and GAM.State.BumpPriceRevision then GAM.State.BumpPriceRevision(itemID) end
     return Results.ComputeStatsForCache(cached, targetQty)
+end
+
+-- A completed search found nobody listing the item. The empty result replaces
+-- what an earlier scan saw, so no old stock or price tiers are left.
+function Results.StoreNotListed(itemID, resultType)
+    local isCommodity = resultType ~= "item"
+    local cached = { prices = {}, ts = time(), full = true }
+    commodityCache[itemID] = isCommodity and cached or nil
+    itemCache[itemID] = not isCommodity and cached or nil
 end
 
 function Results.ComputePriceForQty(itemID, requiredQty)
@@ -311,14 +320,12 @@ function Results.GetCachedResults(itemID)
     return commodityCache[itemID]
 end
 
+-- This session's last scan of the item, nil before one; `prices` is empty when
+-- the scan found nothing listed.
 function Results.GetRawScanSnapshot(itemID)
     if not itemID then return nil end
-    local source, cached
-    if commodityCache[itemID] and #commodityCache[itemID].prices > 0 then
-        source, cached = "commodity", commodityCache[itemID]
-    elseif itemCache[itemID] and #itemCache[itemID].prices > 0 then
-        source, cached = "item", itemCache[itemID]
-    end
+    local source, cached = "commodity", commodityCache[itemID]
+    if not cached then source, cached = "item", itemCache[itemID] end
     if not cached then return nil end
     -- Stored results never change once stored (a new scan stores a new
     -- table), so the sorted copy is built once. Callers only read it.

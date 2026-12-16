@@ -816,7 +816,8 @@ function Pricing.BuildCraftPlanSnapshot(strat, patchTag, result)
     local root = Build(strat, GetActiveRecipeView(strat), rootOutput and rootOutput.itemID, 0, crafts)
     return { name = strat.stratName, strategyID = strat.id, patchTag = patchTag,
         root = root, nodes = nodes, target = crafts, completed = 0,
-        breakEven = result.breakEvenSell, outputs = {}, history = {},
+        breakEven = result.breakEvenSell, breakEvenCut = result.breakEvenSell and GAM.Market.GetCut() or nil,
+        outputs = {}, history = {},
         vi = GAM.IsVerticalIntegrationEnabled(opts),
         rankPolicy = opts.rankPolicy }
 end

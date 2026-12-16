@@ -104,7 +104,9 @@ local function Data()
     local plan = GAM.CraftPlan
     -- Finished plans in History keep their break-even (oldest first, newest wins).
     for _, record in ipairs(history.ArchivedPlans and history.ArchivedPlans() or {}) do
-        for itemID, value in pairs(record.breakEven or {}) do breakEvens[itemID] = value end
+        for itemID, value in pairs(record.breakEven or {}) do
+            breakEvens[itemID] = GAM.Market.BreakEvenNow(value, record.breakEvenCut)
+        end
     end
     if plan and plan.Project and plan.OutputSummary then
         local ok, projection = pcall(plan.Project)
@@ -117,7 +119,7 @@ local function Data()
     -- What each sale cost: its own batch (oldest first), as in the batches view.
     local saleCosts = {}
     local okBatches, _, costs = pcall(analysis.Batches, UI.BatchRecords(), history.Events(), history.PlanPurchases,
-        GAM.Posting.MarketPrice, opts.ahCut,
+        GAM.Posting.MarketPrice, GAM.C.AH_CUT,
         function(record) return (history.MaterialCost(record.consumed, record.id, GAM.Posting.MarketPrice)) end)
     if okBatches and costs then saleCosts = costs end
     -- Unsold stock: bags, banks, listed and returned items in the mailbox.
@@ -419,7 +421,7 @@ function UI.Refresh()
         local since = period > 0 and ((GetServerTime and GetServerTime() or time()) - period * 86400) or 0
         local history = GAM.CraftHistory
         local batches = analysis.Batches(records, history.Events(), history.PlanPurchases, GAM.Posting.MarketPrice,
-            opts.ahCut, function(record) return (history.MaterialCost(record.consumed, record.id, GAM.Posting.MarketPrice)) end)
+            GAM.C.AH_CUT, function(record) return (history.MaterialCost(record.consumed, record.id, GAM.Posting.MarketPrice)) end)
         for _, b in ipairs(batches) do
             if b.start >= since or b.left > 0 then
                 Line((b.record.name or "?") .. (b.start > 0 and (" |cff999999" .. When(b.start) .. "|r") or ""),

@@ -466,6 +466,14 @@ local function NoListings(entry, resultType)
 end
 
 local function CompleteNotListed(entry, resultType)
+    -- Only an answer from Blizzard (a results event) proves the stock is gone; a
+    -- search that timed out leaves the last known listings alone.
+    if entry.lastResultType then
+        Results.StoreNotListed(entry.itemID, resultType)
+        GAM.Pricing.StoreNotListed(entry.itemID)
+        changedItems[entry.itemID] = true
+    end
+    if entry.callback then GAM.Log.Try("Scan price callback", entry.callback, entry.itemID) end
     Query.Record(entry, "COMPLETE", "not_listed")
     SaveDiagnostic(entry, "not_listed")
     scanNotListedCount = scanNotListedCount + 1

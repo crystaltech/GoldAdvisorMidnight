@@ -147,7 +147,8 @@ History.MAX_PLANS = 500
 -- A finished queue plan, kept after it leaves the queue so Posting and
 -- History still know its break-even and what the player paid.
 -- record: id, name, strategyID, completed, finalOutputs = {[itemID]=qty},
--- outputs = {[itemID]=qty} (final and intermediate), breakEven = {[itemID]=copper}.
+-- outputs = {[itemID]=qty} (final and intermediate), breakEven = {[itemID]=copper},
+-- breakEvenCut = the AH cut those include (nil in records from before it was kept).
 function History.ArchivePlan(record)
     local store = Store()
     if not (store and type(record) == "table" and record.id ~= nil) then return nil end

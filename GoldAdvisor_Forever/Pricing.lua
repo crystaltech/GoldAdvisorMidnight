@@ -629,6 +629,17 @@ function Pricing.StorePrice(itemID, price, minPrice, curve)
     if GAM.Log.Verbose then GAM.Log.Verbose("Stored price: itemID=%s price=%s", tostring(itemID), tostring(price)) end
 end
 
+-- A completed scan found nobody listing the item: the saved depth says so (0
+-- listed, whole market read). The last prices stay as a reference, with the time
+-- they were seen, so they go stale as usual.
+function Pricing.StoreNotListed(itemID)
+    local entry = itemID and GAM:GetRealmCache()[itemID]
+    if entry then
+        entry.curve = { listed = 0, full = true, points = entry.curve and entry.curve.points or {} }
+    end
+    if GAM.State and GAM.State.BumpPriceRevision then GAM.State.BumpPriceRevision(itemID) end
+end
+
 -- A sale price GAM does not believe (see StorePrice): returns the item's
 -- normal price (nil when it has none) and true; otherwise nil, false.
 function Pricing.UnreliableSale(itemID)

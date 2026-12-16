@@ -476,7 +476,7 @@ local function BuildPanel()
     end)
     ShowMarket()
     AddRow(content, "Auction House", marketBtn,
-        "Prices and the AH cut used for estimates. Each AH keeps its own prices; opening one switches to it.", 200)
+        "Prices and the AH cut used for estimates. Each AH keeps its own prices; opening one switches to it, and it stays active while open.", 200)
 
     -- Market depth is automatic; explain it instead of asking for a number.
     AddText(content, "Material costs use the Auction House listings for the exact quantity each "
@@ -742,7 +742,11 @@ local function BuildPanel()
         currentOpts.minimapHidden = not cbMinimap:GetChecked()
         currentOpts.rememberAHWindowState = cbRememberAHState:GetChecked()
         currentOpts.uiScale = slScale:GetValue()
-        if GAM.Market then GAM.Market.SetActive(marketCurrent) end
+        if GAM.Market then
+            GAM.Market.Choose(marketCurrent)
+            marketCurrent = GAM.Market.GetActive()
+            ShowMarket()
+        end
         ApplyScaleToFrames(currentOpts.uiScale)
 
         local globalStartingCrafts = NormalizeGlobalStartingCraftsBox()

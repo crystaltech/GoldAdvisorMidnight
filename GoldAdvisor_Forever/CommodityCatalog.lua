@@ -57,6 +57,11 @@ function Catalog.IsItemID(itemID)
     return itemID ~= nil and commodityItemIDs[itemID] == true
 end
 
+-- BoE gear: sold one at a time, not as a commodity.
+function Catalog.IsGear(itemID)
+    return boeItemIDs[itemID] == true
+end
+
 function Catalog.FilterItemIDs(itemIDs)
     return CopyFilteredItemIDs(itemIDs)
 end

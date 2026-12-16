@@ -115,6 +115,10 @@ local function ShowCraftTooltip(row)
     if step.costPerCraft then
         GameTooltip:AddLine(L("LVL_TIP_PER_CRAFT", "Materials per craft: %s", Money(step.costPerCraft)), 0.82, 0.82, 0.82)
     end
+    for _, own in ipairs(step.selfMade or {}) do
+        GameTooltip:AddLine(L("LVL_TIP_SELF_MADE", "Uses %d %s you made in earlier steps", own.quantity,
+            Leveling.Name(own.itemID)), 0.82, 0.82, 0.82, true)
+    end
     local source, needsAction = SourceText(step)
     local sourceColor = needsAction and WARN or { 1, 0.82, 0 }
     GameTooltip:AddLine(source, sourceColor[1], sourceColor[2], sourceColor[3], true)
@@ -414,8 +418,10 @@ local function Refresh()
 
     local missing = 0
     for _ in pairs(plan.missing) do missing = missing + 1 end
-    window.totalFS:SetText(L("LVL_TOTAL", "To %d: about %s, buy %s to be safe%s", plan.reached,
-        Money(plan.expectedCost), Money(plan.buyCost),
+    -- With prices missing the totals are the known costs: a minimum.
+    local key, text = "LVL_TOTAL", "To %d: about %s, buy %s to be safe%s"
+    if plan.incomplete then key, text = "LVL_TOTAL_PARTIAL", "To %d: at least %s, buy at least %s to be safe%s" end
+    window.totalFS:SetText(L(key, text, plan.reached, Money(plan.expectedCost), Money(plan.buyCost),
         missing > 0 and L("LVL_MISSING", "  ·  %d prices missing: scan at the Auction House", missing) or "")
         .. (plan.farm and L("LVL_TOTAL_FARM", "  ·  %s if you farm", Money(plan.farm.buyCost)) or ""))
     UpdateScanButton()

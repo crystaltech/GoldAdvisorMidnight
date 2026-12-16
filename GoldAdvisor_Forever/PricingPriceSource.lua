@@ -527,7 +527,7 @@ end
 function Pricing.GetListedQuantity(itemID)
     local results = GAM.AuctionHouseResults
     local live = results and results.GetCachedResults and results.GetCachedResults(itemID)
-    if live and live.prices and #live.prices > 0 then
+    if live then
         return results.GetListedQuantity(live.prices)
     end
     local entry = GAM.GetRealmCache and GAM:GetRealmCache()[itemID]

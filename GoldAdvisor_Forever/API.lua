@@ -34,8 +34,9 @@ function API.Professions()
 end
 
 -- The cheapest plan from this character's current skill to the cap, from live prices.
--- Returns {profession, from, to, reached, cost, expectedCost, steps, hasProfession,
--- materials = {{itemID, quantity, cost}}} or nil.
+-- Returns {profession, from, to, reached, cost, expectedCost, incomplete, steps, hasProfession,
+-- materials = {{itemID, quantity, cost}}} or nil. incomplete: prices are missing, so both
+-- costs are a minimum.
 function API.GetLevelingPlan(profession)
     if type(profession) ~= "string" or not (GAM.Leveling and GAM.Leveling.PlanForPlayer) then return nil end
     local ok, plan = GAM.Log.Try("API.GetLevelingPlan", GAM.Leveling.PlanForPlayer, profession)
@@ -45,7 +46,7 @@ function API.GetLevelingPlan(profession)
         materials[#materials + 1] = { itemID = m.itemID, quantity = m.quantity, cost = m.cost }
     end
     return { profession = profession, from = plan.from, to = plan.to, reached = plan.reached,
-        cost = plan.buyCost, expectedCost = plan.expectedCost, steps = #(plan.steps or {}),
+        cost = plan.buyCost, expectedCost = plan.expectedCost, incomplete = plan.incomplete, steps = #(plan.steps or {}),
         hasProfession = plan.hasProfession, materials = materials }
 end
 

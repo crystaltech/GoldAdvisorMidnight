@@ -94,11 +94,12 @@ local function BagCount(itemID)
     return C_Item and C_Item.GetItemCount and C_Item.GetItemCount(itemID, false, false, false) or 0
 end
 
--- Last known listing for the item: this session's scan when available,
--- otherwise the saved lowest price with an unknown quantity.
+-- Last known listing for the item: this session's scan when available (no
+-- tiers when it found nothing listed), otherwise the saved lowest price with
+-- an unknown quantity.
 function Posting.Listing(itemID)
     local snapshot = GAM.AHScan and GAM.AHScan.GetRawScanSnapshot and GAM.AHScan.GetRawScanSnapshot(itemID)
-    if snapshot and snapshot.source == "commodity" and #snapshot.prices > 0 then
+    if snapshot and snapshot.source == "commodity" then
         return Model.Tiers(snapshot.prices), snapshot.ts, snapshot.prices
     end
     local cache = GAM.GetRealmCache and GAM:GetRealmCache()
@@ -397,7 +398,8 @@ function Posting.Rows()
                 fromQueue[itemID] = true
                 local free = math.max(0, plan.Count(itemID) - ((projection.reserved or {})[itemID] or 0))
                 if free > 0 or InMail(itemID) > 0 then
-                    summaries[#summaries + 1] = { itemID = itemID, free = free, breakEven = record.breakEven and record.breakEven[itemID] }
+                    summaries[#summaries + 1] = { itemID = itemID, free = free,
+                        breakEven = GAM.Market.BreakEvenNow(record.breakEven and record.breakEven[itemID], record.breakEvenCut) }
                 end
             end
         end
@@ -436,7 +438,8 @@ function Posting.Rows()
         local free = math.max(0, summary.free or 0)
         local bags = math.min(BagCount(id), free)
         local mail = InMail(id)
-        if free > 0 or mail > 0 then
+        -- BoE gear is not a commodity: the player posts it by hand.
+        if (free > 0 or mail > 0) and not GAM.CommodityCatalog.IsGear(id) then
             local tiers, ts, prices = Posting.Listing(id)
             local rate = GAM.TSMSaleRate
             local row = Model.BuildRow({
@@ -456,7 +459,7 @@ function Posting.Rows()
             if GAM.Pricing.UnreliableSale then normal, unreliable = GAM.Pricing.UnreliableSale(id) end
             if unreliable then
                 row.unreliable, row.normal, row.on = true, normal, false
-                if normal then row.price = Posting.RoundPrice and Posting.RoundPrice(normal) or normal end
+                if normal then row.price = normal end
             end
             -- Items not from the queue may be the player's own materials: start unticked.
             if row.other then row.on = false end
@@ -493,12 +496,6 @@ end
 function Posting.SetCancel(auctionID, on)
     session.cancelEdits[auctionID] = on and true or false
     Changed()
-end
-
--- Silver is the smallest Auction House price step.
-function Posting.RoundPrice(copper)
-    copper = math.floor(tonumber(copper) or 0)
-    return math.max(100, copper - copper % 100)
 end
 
 function Posting.Deposit(itemID, qty, duration)
@@ -634,7 +631,10 @@ local function TrackedItems()
     if GAM.CraftHistory then
         for _, record in ipairs(GAM.CraftHistory.ArchivedPlans and GAM.CraftHistory.ArchivedPlans() or {}) do
             for itemID in pairs(record.outputs or {}) do
-                if tracked[itemID] == nil then tracked[itemID] = record.breakEven and record.breakEven[itemID] or false end
+                if tracked[itemID] == nil then
+                    local breakEven = GAM.Market.BreakEvenNow(record.breakEven and record.breakEven[itemID], record.breakEvenCut)
+                    tracked[itemID] = breakEven and math.ceil(breakEven) or false
+                end
             end
         end
         for _, event in ipairs(GAM.CraftHistory.Events({ kind = "post" })) do
@@ -831,10 +831,13 @@ local function Timeout(pending)
     end
 end
 
--- What the button will do next, for its label: "cancel"/"post"/"confirm", target.
+-- What the button will do next, for its label and its click: "cancel"/"post"/
+-- "confirm", target. With auction checks off the tab lists no auctions, so none
+-- is cancelled either.
 function Posting.NextAction(rows, auctions)
     if session.warning then return "confirm", session.warning end
-    return Model.NextAction(auctions or Posting.Auctions(), rows or Posting.Rows())
+    local cancels = Posting.Options().checkAuctions and (auctions or Posting.Auctions()) or {}
+    return Model.NextAction(cancels, rows or Posting.Rows())
 end
 
 function Posting.IsBusy() return session.pending ~= nil end
@@ -874,12 +877,11 @@ function Posting.DoNext()
             if ok and tonumber(available) then qty = math.min(qty, available) end
         end
         if qty <= 0 then Notify(L("PT_NOT_IN_BAGS", "The item is not in your bags (or is locked).")); return false end
-        local price = Posting.RoundPrice(target.price)
-        local pending = { kind = "post", itemID = target.itemID, qty = qty, price = price,
+        local pending = { kind = "post", itemID = target.itemID, qty = qty, price = target.price,
             duration = opts.duration, durationEnum = DURATION_ENUM[opts.duration], location = location,
             deposit = Posting.Deposit(target.itemID, qty, opts.duration) or 0 }
         session.pending = pending
-        local ok = pcall(api.PostCommodity, location, pending.durationEnum, qty, price)
+        local ok = pcall(api.PostCommodity, location, pending.durationEnum, qty, pending.price)
         if not ok then session.pending = nil; Notify(L("PT_POST_FAILED", "The post failed. Check the item and try again.")); return false end
         Timeout(pending)
         Changed()

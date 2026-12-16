@@ -160,6 +160,36 @@ local function RecipeRules(opts)
     return rules
 end
 
+-- What to buy for a plan's craft steps at craftsOf(step) crafts each. Items an
+-- earlier step makes are used before buying more of them; a step is only sure to
+-- have made one craft per point it gives. Returns the quantity per item, the items
+-- in plan order, and per step what it buys and what it takes from earlier steps
+-- (both { { itemID, quantity } }).
+local function Shopping(steps, craftsOf)
+    local totals, order, perStep, made = {}, {}, {}, {}
+    for _, step in ipairs(steps) do
+        if step.kind == "craft" then
+            local recipe, buy, selfMade = step.recipe, {}, {}
+            for i = 1, #recipe.mats, 2 do
+                local id, need = recipe.mats[i], recipe.mats[i + 1] * craftsOf(step)
+                local own = math.min(need, made[id] or 0)
+                if own > 0 then
+                    made[id] = made[id] - own
+                    selfMade[#selfMade + 1] = { itemID = id, quantity = own }
+                end
+                if need > own then
+                    if not totals[id] then totals[id] = 0; order[#order + 1] = id end
+                    totals[id] = totals[id] + need - own
+                    buy[#buy + 1] = { itemID = id, quantity = need - own }
+                end
+            end
+            perStep[step] = { buy = buy, selfMade = selfMade }
+            made[recipe.outputItem] = (made[recipe.outputItem] or 0) + (step.to - step.from) * recipe.outputQty
+        end
+    end
+    return totals, order, perStep
+end
+
 -- opts: fromSkill, toSkill, known (recipeID -> true), allowItemRecipes,
 -- overtimeRank, priceOf(itemID), maxSkill (trained cap), charLevel, confidenceZ
 function Leveling.Plan(profession, opts)
@@ -298,39 +328,36 @@ function Leveling.Plan(profession, opts)
         if step.kind == "craft" then
             step.expectedCrafts = step.mean
             -- Cornish-Fisher skew correction for the long tail, then +0.5
-            -- continuity correction for whole crafts.
-            local sd = math.sqrt(step.var)
-            local skew = sd > 0 and step.third / (sd * sd * sd) or 0
-            local stepZSkewed = stepZ + (stepZ * stepZ - 1) * skew / 6
-            step.buyCrafts = math.max(1, math.ceil(step.mean + stepZSkewed * sd + 0.5 - 1e-9))
+            -- continuity correction for whole crafts. A step whose crafts all
+            -- give a point needs neither.
+            local crafts = step.mean
+            if step.var > 0 then
+                local sd = math.sqrt(step.var)
+                local skew = step.third / (sd * sd * sd)
+                crafts = crafts + (stepZ + (stepZ * stepZ - 1) * skew / 6) * sd + 0.5
+            end
+            step.buyCrafts = math.max(1, math.ceil(crafts - 1e-9))
             local cost, missing = Cost(step.recipe)
             step.costPerCraft = not missing and cost or nil
-            step.missing = missing
-            if not missing then
-                step.expectedCost = math.floor(cost * step.mean + 0.5)
-                step.buyCost = cost * step.buyCrafts
-                result.expectedCost = result.expectedCost + step.expectedCost
-                result.buyCost = result.buyCost + step.buyCost
-            end
         end
     end
 
-    for _, offer in ipairs(result.vendorRecipes) do
-        result.expectedCost = result.expectedCost + (offer.price or 0)
-        result.buyCost = result.buyCost + (offer.price or 0)
-    end
-
     -- Materials to buy, for the high-confidence craft counts.
-    local totals, order = {}, {}
+    local totals, order, perStep = Shopping(result.steps, function(step) return step.buyCrafts end)
     for _, step in ipairs(result.steps) do
         if step.kind == "craft" then
-            local mats = step.recipe.mats
-            for i = 1, #mats, 2 do
-                local id = mats[i]
-                if not totals[id] then totals[id] = 0; order[#order + 1] = id end
-                totals[id] = totals[id] + mats[i + 1] * step.buyCrafts
+            local shopping = perStep[step]
+            step.selfMade = shopping.selfMade
+            local cost, missing = 0, nil
+            for _, mat in ipairs(shopping.buy) do
+                local unit = priceOf(mat.itemID)
+                if unit then cost = cost + unit * mat.quantity
+                else
+                    missing = missing or {}; missing[#missing + 1] = mat.itemID
+                    result.missing[mat.itemID] = true
+                end
             end
-            for _, id in ipairs(step.missing or {}) do result.missing[id] = true end
+            step.missing, step.buyCost = missing, not missing and cost or nil
         end
     end
     for _, id in ipairs(order) do
@@ -338,6 +365,19 @@ function Leveling.Plan(profession, opts)
         result.materials[#result.materials + 1] = { itemID = id, quantity = totals[id], unitPrice = unit,
             cost = unit and unit * totals[id] or nil }
     end
+
+    -- Totals: every known cost. `incomplete` marks them as a minimum.
+    result.incomplete = next(result.missing) ~= nil
+    for _, mat in ipairs(result.materials) do result.buyCost = result.buyCost + (mat.cost or 0) end
+    for id, quantity in pairs((Shopping(result.steps, function(step) return step.mean end))) do
+        result.expectedCost = result.expectedCost + (priceOf(id) or 0) * quantity
+    end
+    for _, offer in ipairs(result.vendorRecipes) do
+        result.expectedCost = result.expectedCost + (offer.price or 0)
+        result.buyCost = result.buyCost + (offer.price or 0)
+        if not offer.price then result.incomplete = true end
+    end
+    result.expectedCost = math.floor(result.expectedCost + 0.5)
     table.sort(result.materials, function(a, b) return (a.cost or math.huge) > (b.cost or math.huge) end)
     result.farm = Leveling.FarmPlan(result, opts, priceOf)
     return result
@@ -527,11 +567,33 @@ function Leveling.LiveSkill(profession)
     return nil
 end
 
+-- The open profession window shows another player's or the guild's recipes
+-- (Blizzard's own check, Professions.InLocalCraftingMode, uses the same calls).
+local function ViewingOthersProfession(t)
+    for _, api in ipairs({ "IsTradeSkillLinked", "IsTradeSkillGuild", "IsTradeSkillGuildMember" }) do
+        if t[api] and t[api]() then return true end
+    end
+    return false
+end
+
+-- Every recipe this addon ships for a profession: the leveling table and the
+-- strategy catalogs, BoE gear included (it may be turned on later).
+local function ShippedRecipeIDs(profession)
+    local ids = {}
+    for _, row in ipairs(Data().recipes[profession] or {}) do ids[row[1]] = true end
+    for _, catalog in ipairs({ GAM.RecipesGenerated or {}, GAM.RecipesBoE or {} }) do
+        for _, raw in ipairs(catalog) do
+            if raw.profession == profession and raw.recipeID then ids[raw.recipeID] = true end
+        end
+    end
+    return ids
+end
+
 -- While a profession window is open, remember which recipes this character
 -- knows and its skill, so planning works with the window closed.
 function Leveling.CaptureOpenProfession()
     local t = C_TradeSkillUI
-    if not (t and t.GetBaseProfessionInfo and t.GetRecipeInfo) then return end
+    if not (t and t.GetBaseProfessionInfo and t.GetRecipeInfo) or ViewingOthersProfession(t) then return end
     -- These read the open profession window; a read that errors is skipped.
     local okBase, base = pcall(t.GetBaseProfessionInfo)
     if not okBase or type(base) ~= "table" then return end
@@ -540,9 +602,18 @@ function Leveling.CaptureOpenProfession()
     for name, id in pairs(GAM.C.PROFESSION_SKILL_LINES or {}) do if id == line then profession = name end end
     if not profession or not Data().recipes[profession] then return end
     local saved = Saved(profession)
-    for _, row in ipairs(Data().recipes[profession]) do
-        local ok, info = pcall(t.GetRecipeInfo, row[1])
-        if ok and type(info) == "table" and info.learned then saved.known[row[1]] = true end
+    local notLearned, anyLearned = {}, false
+    for recipeID in pairs(ShippedRecipeIDs(profession)) do
+        local ok, info = pcall(t.GetRecipeInfo, recipeID)
+        if ok and type(info) == "table" then
+            if info.learned then saved.known[recipeID], anyLearned = true, true
+            else notLearned[#notLearned + 1] = recipeID end
+        end
+    end
+    -- Forget recipes the character no longer has. Nothing learned at all means the
+    -- window has not loaded its recipes yet: keep what is saved.
+    if anyLearned then
+        for _, recipeID in ipairs(notLearned) do saved.known[recipeID] = nil end
     end
     saved.skill, saved.maxSkill = base.skillLevel, base.maxSkillLevel
     -- Named here so other characters' strategy rows can say who knows a recipe.

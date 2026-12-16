@@ -248,9 +248,8 @@ function Plan.RecentResult(strategyID, days)
     end
     if #records == 0 then return nil end
     local market = GAM.Posting and GAM.Posting.MarketPrice
-    local ahCut = GAM.Posting and GAM.Posting.Options().ahCut or 0.05
     local total, counted = 0, 0
-    for _, batch in ipairs(analysis.Batches(records, history.Events(), history.PlanPurchases, market, ahCut,
+    for _, batch in ipairs(analysis.Batches(records, history.Events(), history.PlanPurchases, market, GAM.C.AH_CUT,
             function(record) return (history.MaterialCost(record.consumed, record.id, market)) end)) do
         if batch.realized and batch.sold > 0 then total, counted = total + batch.realized, counted + 1 end
     end
@@ -322,13 +321,14 @@ function Plan.UsedMaterials(plan)
     return next(used) and used or nil
 end
 
--- A plan's results as History keeps them: what it made and its break-even.
+-- A plan's results as History keeps them: what it made and its break-even at
+-- the active market, with that market's cut.
 function Plan.BatchRecord(plan)
     local record = { id = plan.id, name = plan.name, strategyID = plan.strategyID, patchTag = plan.patchTag,
         createdAt = plan.createdAt, completed = plan.completed, consumed = Plan.UsedMaterials(plan),
         extra = plan.optionalExtra or nil, ownUse = plan.ownUse or nil,
-        target = plan.target, finalOutputs = {}, outputs = {}, breakEven = {} }
-    local finalEstimate = plan.breakEven or (Plan.OutputBreakEven and Plan.OutputBreakEven(plan, plan.root))
+        target = plan.target, finalOutputs = {}, outputs = {}, breakEven = {}, breakEvenCut = GAM.Market.GetCut() }
+    local finalEstimate = Plan.FinalBreakEven(plan)
     for id, qty in pairs(plan.outputs or {}) do
         record.finalOutputs[id], record.outputs[id] = qty, qty
         record.breakEven[id] = finalEstimate and math.ceil(finalEstimate) or nil
@@ -424,13 +424,22 @@ end
 -- including bonus procs) for the plan's remaining crafts. When it cannot be
 -- priced, the queue falls back to its replacement estimate (OutputBreakEven).
 function Plan.RecalculateBreakEven(plan)
-    plan.breakEven = nil
+    plan.breakEven, plan.breakEvenCut = nil, nil
     local strat = GAM.Importer and GAM.Importer.GetStratByID and GAM.Importer.GetStratByID(plan.strategyID)
     local facade = GAM.PricingFacade
     if not (strat and facade and facade.CalculateForCrafts) or plan.optionalExtra then return end
     local ok, result = pcall(facade.CalculateForCrafts, strat, plan.patchTag,
         math.max(1, plan.target - plan.completed))
-    if ok and type(result) == "table" then plan.breakEven = result.breakEvenSell end
+    if ok and type(result) == "table" then Plan.SaveBreakEven(plan, result.breakEvenSell) end
+end
+-- A plan keeps its break-even with the AH cut it includes, so it can be read at
+-- another market's cut (the neutral AH takes more than a faction AH).
+function Plan.SaveBreakEven(plan, breakEven)
+    plan.breakEven, plan.breakEvenCut = breakEven, breakEven and GAM.Market.GetCut() or nil
+end
+-- The plan's break-even at the active market, or its replacement estimate.
+function Plan.FinalBreakEven(plan)
+    return GAM.Market.BreakEvenNow(plan.breakEven, plan.breakEvenCut) or Plan.OutputBreakEven(plan, plan.root)
 end
 function Plan.SetTarget(plan, target)
     target = tonumber(target)

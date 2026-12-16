@@ -64,6 +64,16 @@ function Market.GetCut(market)
     return cuts[market or Market.GetActive()] or GAM.C.AH_CUT
 end
 
+-- A saved break-even at the active market's cut. savedCut is the cut it was
+-- worked out with; nil (saved before the cut was kept) counts as a faction AH's,
+-- which gives the higher cost, so the item is never offered under it.
+function Market.BreakEvenNow(breakEven, savedCut)
+    savedCut = savedCut or GAM.C.AH_CUT
+    local cut = Market.GetCut()
+    if not breakEven or savedCut == cut then return breakEven end
+    return breakEven * (1 - savedCut) / (1 - cut)
+end
+
 -- Switch price book and cut. Returns true when the market changed.
 function Market.SetActive(market)
     local opts = GAM.db and GAM.db.options
@@ -75,13 +85,19 @@ function Market.SetActive(market)
     opts.ahCut = Market.GetCut(market)
     GAM.realmKey = nil
     if previous ~= market then
-        if GAM.State and GAM.State.BumpPriceRevision then
-            GAM.State.BumpPriceRevision()
-        end
+        -- This session's listings belong to the market just left; its price book
+        -- keeps them. This also bumps the price revision.
+        GAM.AuctionHouseResults.ClearSessionCaches()
         GAM.Log.Info("Auction House market: %s (%d%% cut).", market, math.floor(opts.ahCut * 100 + 0.5))
         return true
     end
     return false
+end
+
+-- The player's pick in Settings. While an Auction House is open it decides: its
+-- listings must not be saved to another market's price book.
+function Market.Choose(market)
+    if not GAM.ahOpen then Market.SetActive(market) end
 end
 
 function Market.OnAuctionHouseShow()

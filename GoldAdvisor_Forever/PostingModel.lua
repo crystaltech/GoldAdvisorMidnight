@@ -69,10 +69,12 @@ end
 
 -- Match the lowest listing; never undercut. With no competition, the higher
 -- of the last known market price and break-even plus the warning margin.
+-- Forever's Auction House prices in single copper: always whole copper, rounded
+-- up so it stays at or above both.
 function Model.StartPrice(tiers, breakEven, market, opts)
     if tiers and tiers[1] then return tiers[1].price end
-    local floor = breakEven and math.ceil(breakEven * (1 + opts.marginWarn)) or 0
-    local price = math.max(tonumber(market) or 0, floor)
+    local floor = breakEven and breakEven * (1 + opts.marginWarn) or 0
+    local price = math.ceil(math.max(tonumber(market) or 0, floor))
     return price > 0 and price or nil
 end
 

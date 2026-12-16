@@ -13,7 +13,7 @@ local function Copy(value)
     return out
 end
 local function Invalidate(plan)
-    plan.breakEven, plan.estimateInvalid = nil, true
+    plan.breakEven, plan.breakEvenCut, plan.estimateInvalid = nil, nil, true
     plan.revision = (plan.revision or 0) + 1
 end
 
@@ -48,7 +48,7 @@ function Plan.QueueExtras(plan, quantity)
     extra.consumed, extra.marketShort, extra.needsReview, extra.ownUse = nil, nil, nil, true
     extra.createdAt = GetServerTime and GetServerTime() or nil
     extra.name = L("WF_EXTRA_NAME", "%s · extra crafts", plan.name)
-    extra.breakEven = nil
+    extra.breakEven, extra.breakEvenCut = nil, nil
     local node = extra.nodes[extra.root]
     for _, reagent in ipairs(node.reagents) do reagent.producer = nil end
     extra.nodes = {[extra.root] = node}
@@ -90,7 +90,7 @@ function Plan.RefreshStrategy(plan)
     end
     plan.nodes, plan.root, plan.vi, plan.rankPolicy = snapshot.nodes, snapshot.root, snapshot.vi, snapshot.rankPolicy
     Invalidate(plan)
-    plan.breakEven = result.breakEvenSell
+    Plan.SaveBreakEven(plan, result.breakEvenSell)
     Plan.Notify(L("WF_PLAN_REFRESHED", "Remaining plan refreshed from current settings. Completed crafts and outputs retained; break-even recalculated."))
     return true
 end
@@ -262,7 +262,7 @@ function Plan.OutputSummary(projection)
     local rows, byID = {}, {}
     for _, plan in ipairs(Plan.GetData().plans) do
         for id, quantity in pairs(plan.outputs) do
-            local estimate = plan.breakEven or Plan.OutputBreakEven(plan, plan.root)
+            local estimate = Plan.FinalBreakEven(plan)
             if not byID[id] then
                 byID[id] = { itemID = id, produced = 0, breakEven = estimate, currentEstimate = not plan.breakEven }
                 rows[#rows + 1] = byID[id]

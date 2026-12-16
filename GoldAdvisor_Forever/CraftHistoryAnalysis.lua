@@ -144,10 +144,12 @@ end
 -- ===== Batches: one queue plan from purchase to sale =====
 
 -- batches: plan records (Plan.BatchRecord / archived): id, name, createdAt,
---   completed, finalOutputs = {[itemID]=qty}, breakEven = {[itemID]=copper}.
+--   completed, finalOutputs = {[itemID]=qty}, breakEven = {[itemID]=copper},
+--   breakEvenCut = the AH cut in those break-evens.
 -- events: the whole history (sales are matched to batches oldest first).
 -- purchases(planID) -> {[itemID] = {qty, copper}} recorded for that plan.
 -- unitPrice(itemID) -> today's market price, to value recorded purchases.
+-- defaultCut: the AH cut for records saved without breakEvenCut.
 -- materialCost(record) -> copper for the materials the batch really used
 --   (record.consumed, priced at what was paid), or nil.
 -- Returns one result per batch that made something:
@@ -155,8 +157,8 @@ end
 -- cost is what the batch's items cost you: the materials it used when those
 -- were counted ("used"), otherwise its break-even materials less what
 -- recorded purchases saved against the market ("estimate"; nil when unknown).
-function Analysis.Batches(batches, events, purchases, unitPrice, ahCut, materialCost)
-    ahCut = ahCut or 0.05
+function Analysis.Batches(batches, events, purchases, unitPrice, defaultCut, materialCost)
+    defaultCut = defaultCut or 0.05
     local firstCraft = {}
     for _, event in ipairs(events or {}) do
         if event.kind == "craft" and event.planID ~= nil then
@@ -175,7 +177,8 @@ function Analysis.Batches(batches, events, purchases, unitPrice, ahCut, material
             local materialValue, known = 0, true
             for itemID, qty in pairs(record.finalOutputs) do
                 local be = record.breakEven and record.breakEven[itemID]
-                if be then materialValue = materialValue + be * (1 - ahCut) * qty else known = false end
+                if be then materialValue = materialValue + be * (1 - (record.breakEvenCut or defaultCut)) * qty
+                else known = false end
                 slots[itemID] = slots[itemID] or {}
                 table.insert(slots[itemID], { result = r, left = qty })
             end
