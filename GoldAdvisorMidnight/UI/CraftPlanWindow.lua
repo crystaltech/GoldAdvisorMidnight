@@ -311,7 +311,9 @@ function UI.Refresh()
                         UI.Refresh()
                     end
                 else
-                    label = label .. "\n" .. L("WF_BUDGET_NONE", "Not even one more craft fits. Lower the gold reserve in Settings > Pricing, or sell items first.")
+                    label = label .. "\n" .. (budget.suggestions and #budget.suggestions > 1
+                        and L("WF_BUDGET_NONE_EACH", "Not even one craft of each plan fits. Pause or remove a plan, lower the gold reserve in Settings > Pricing, or sell items first.")
+                        or L("WF_BUDGET_NONE", "Not even one more craft fits. Lower the gold reserve in Settings > Pricing, or sell items first."))
                 end
             end
             local row = Add(label, "", action, click)

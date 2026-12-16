@@ -831,10 +831,13 @@ local function Timeout(pending)
     end
 end
 
--- What the button will do next, for its label: "cancel"/"post"/"confirm", target.
+-- What the button will do next, for its label and its click: "cancel"/"post"/
+-- "confirm", target. With auction checks off the tab lists no auctions, so none
+-- is cancelled either.
 function Posting.NextAction(rows, auctions)
     if session.warning then return "confirm", session.warning end
-    return Model.NextAction(auctions or Posting.Auctions(), rows or Posting.Rows())
+    local cancels = Posting.Options().checkAuctions and (auctions or Posting.Auctions()) or {}
+    return Model.NextAction(cancels, rows or Posting.Rows())
 end
 
 function Posting.IsBusy() return session.pending ~= nil end

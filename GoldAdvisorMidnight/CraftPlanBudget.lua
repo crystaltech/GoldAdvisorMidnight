@@ -60,7 +60,9 @@ local function CostAt(plans, fraction, count, countReady)
         local view = {}
         for key, value in pairs(plan) do view[key] = value end
         local remaining = math.max(0, plan.target - plan.completed)
-        view.target = plan.completed + math.floor(remaining * fraction + 1e-9)
+        -- At least one craft: SetTarget takes no less, so pausing a plan stays the
+        -- player's choice.
+        view.target = math.max(1, plan.completed + math.floor(remaining * fraction + 1e-9))
         views[i] = view
     end
     local projection = GAM.CraftPlanModel.Project(views, count, countReady)
@@ -76,18 +78,19 @@ local function Suggest(plans, spendable, count, countReady)
         local mid = (low + high) / 2
         if CostAt(plans, mid, count, countReady) <= spendable then low = mid else high = mid end
     end
-    local _, views = CostAt(plans, low, count, countReady)
+    local cost, views = CostAt(plans, low, count, countReady)
     local suggestions, any = {}, false
     for i, plan in ipairs(plans) do
         suggestions[i] = { plan = plan, target = views[i].target }
         if views[i].target > plan.completed then any = true end
     end
-    return suggestions, any
+    return suggestions, any and cost <= spendable
 end
 
 -- Returns nil when there is nothing to buy. Otherwise:
 -- { cost, unpriced, money, reserve, spendable, short, suggestions, affordable }
--- `affordable` is false when not even one more craft fits the budget.
+-- `affordable` is false when not even one more craft fits the budget (with
+-- several plans: one craft of each).
 function Budget.Check(projection, money)
     local Plan = GAM.CraftPlan
     if not (projection and projection.buys and #projection.buys > 0 and Plan) then return nil end
@@ -119,7 +122,7 @@ end
 function Budget.Apply(suggestions)
     local changed = 0
     for _, entry in ipairs(suggestions or {}) do
-        if entry.target < entry.plan.target and entry.target >= math.max(1, entry.plan.completed) then
+        if entry.target < entry.plan.target then
             local ok = GAM.CraftPlan.SetTarget(entry.plan, entry.target)
             if ok then changed = changed + 1 end
         end

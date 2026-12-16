@@ -243,7 +243,8 @@ function State.ClearPriceCache()
         return
     end
     wipe(db.priceCache)
-    State.BumpPriceRevision()
+    -- This session's live listings too; this also bumps the price revision.
+    GAM.AuctionHouseResults.ClearSessionCaches()
 end
 
 function State.GetItemKeyDB()

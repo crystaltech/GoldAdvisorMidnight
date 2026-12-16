@@ -1084,6 +1084,7 @@ L["WF_BUDGET_SUGGEST_ONE"] = "%d total crafts fit your budget."
 L["WF_BUDGET_REDUCE"] = "Reduce crafts"
 L["WF_BUDGET_SUGGEST_MANY"] = "Fits your budget: %s."
 L["WF_BUDGET_NONE"] = "Not even one more craft fits. Lower the gold reserve in Settings > Pricing, or sell items first."
+L["WF_BUDGET_NONE_EACH"] = "Not even one craft of each plan fits. Pause or remove a plan, lower the gold reserve in Settings > Pricing, or sell items first."
 L["WF_BUDGET_TIP"] = "Compares the shopping list with your gold, keeping the reserve set in Settings > Pricing. Suggested crafts use each plan's saved setup and the materials you already own."
 
 -- Shopping gold guard (English only until translations are reviewed)
