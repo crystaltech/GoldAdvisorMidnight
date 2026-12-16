@@ -493,7 +493,7 @@ function UI.Refresh()
     local message = posting.session.message
     status:SetText((message and (Common.ThemeHex("accent") .. message .. "|r\n") or "") .. (#parts > 0 and table.concat(parts, "\n") or (#rows > 0 and L("PT_NOTHING_TICKED", "Nothing ticked.") or "")))
     local total = toPost + toCancel
-    local kind, target = posting.NextAction(rows, showAuctions and auctions or {})
+    local kind, target = posting.NextAction(rows, auctions)
     local label
     if posting.IsBusy() then label = L("PT_WAITING", "Waiting for the Auction House...")
     elseif not GAM.ahOpen then label = L("PT_OPEN_AH_BUTTON", "Open the Auction House")
