@@ -248,7 +248,6 @@ PrepareOptimizedRecipeView = verticalIntegration.PrepareOptimizedRecipeView
 local GetScaledStartingAmountForCrafts = verticalIntegration.GetScaledStartingAmountForCrafts
 local ResolveGraphNodeEntry = verticalIntegration.ResolveGraphNodeEntry
 local FindProducerMatch = verticalIntegration.FindProducerMatch
-local BuildVIBreakdownData = verticalIntegration.BuildVIBreakdownData
 BuildReagentMetrics = verticalIntegration.BuildReagentMetrics
 BuildDisplayReagentMetrics = verticalIntegration.BuildDisplayReagentMetrics
 
@@ -334,91 +333,6 @@ if GAM.PricingEngine and type(GAM.PricingEngine.Install) == "function" then
 end
 
 GetV2ExpectedOutputPerCraft = Pricing.GetV2ExpectedOutputPerCraft
-
-function Pricing.GetVIBreakdownData(strat, patchTag, metrics)
-    if not strat then
-        return nil
-    end
-
-    patchTag = patchTag or GAM.C.DEFAULT_PATCH
-    local opts = GetOpts()
-    local ahCut = opts.ahCut or GAM.C.AH_CUT
-    local pdb = GetPatchDB(patchTag)
-    local active = GetActiveRecipeView(strat)
-    if not active then
-        return nil
-    end
-
-    if not metrics then
-        metrics = Pricing.CalculateStratMetricsV2(strat, patchTag, 1)
-    end
-
-    local requestedFinalCrafts = metrics
-        and tonumber(metrics.recommendedCrafts or metrics.crafts) or nil
-    local finalCraftCapacity, finalCapacityReason = nil, nil
-    local tracker = GAM.CooldownTracker
-    if tracker and type(tracker.GetImmediateCraftCapacity) == "function" then
-        finalCraftCapacity, finalCapacityReason =
-            tracker.GetImmediateCraftCapacity(strat.recipeID)
-        finalCraftCapacity = tonumber(finalCraftCapacity)
-        if finalCraftCapacity ~= nil then
-            finalCraftCapacity = math.max(0, math.floor(finalCraftCapacity))
-        end
-    end
-
-    local runtimeOverrides = nil
-    local capacityLimited = finalCraftCapacity ~= nil
-        and requestedFinalCrafts ~= nil
-        and finalCraftCapacity < requestedFinalCrafts
-    if capacityLimited then
-        runtimeOverrides = { crafts = finalCraftCapacity }
-        local immediateMetrics = Pricing.CalculateStratMetricsV2(
-            strat, patchTag, 1, runtimeOverrides)
-        if immediateMetrics then
-            -- Raw engine metrics do not carry the facade's conservative action
-            -- count, so pin it to the live limit for the breakdown plan.
-            immediateMetrics.recommendedCrafts = finalCraftCapacity
-            immediateMetrics.effectiveCrafts = finalCraftCapacity
-            metrics = immediateMetrics
-        else
-            capacityLimited = false
-            runtimeOverrides = nil
-        end
-    end
-    -- The canonical calculation may replace the rank-policy recipe with a
-    -- verified Best Mix. Reapply that exact plan before rebuilding the VI root
-    -- so its material tree cannot drift back to the original/all-high inputs.
-    local rankMixPlan = metrics and (metrics.rankMixPlan
-        or (metrics.diagnostics and metrics.diagnostics.rankMixPlan)) or nil
-    local optimizer = GAM.ReagentMixOptimizer
-    if rankMixPlan and optimizer and type(optimizer.ApplyPlan) == "function" then
-        local optimizedActive, applyReason = optimizer.ApplyPlan(active, rankMixPlan)
-        if optimizedActive then
-            active = optimizedActive
-        elseif GAM.Log and GAM.Log.Warn then
-            GAM.Log.Warn("VI breakdown: could not apply Best Mix plan for %s (%s)",
-                tostring(strat.stratName or strat.id or "?"), tostring(applyReason or "unknown"))
-        end
-    end
-
-    local ctx = BuildCalcContext(
-        strat, active, patchTag, 1, opts, pdb, ahCut, runtimeOverrides)
-    if metrics and (metrics.model == "v2" or metrics.engine == "commodity_expected_value") then
-        ctx.v2StatResolutions = {}
-        ctx.v2ExecutionPlan = true
-        ctx.v2EconomicChoices = metrics.economicChoices
-            or (metrics.diagnostics and metrics.diagnostics.economicChoices)
-            or {}
-    end
-    local breakdown = BuildVIBreakdownData(ctx, metrics)
-    if breakdown and capacityLimited then
-        breakdown.capacityLimited = true
-        breakdown.finalCraftCapacity = finalCraftCapacity
-        breakdown.finalCapacityReason = finalCapacityReason
-        breakdown.requestedFinalCraftsExecution = requestedFinalCrafts
-    end
-    return breakdown
-end
 
 local function ShallowCloneArrayOfTables(source)
     local out = {}
@@ -535,7 +449,7 @@ function Pricing.GetCrushingAnalyzerData(strat, patchTag, baseMetrics, calculate
     }
 end
 
--- StorePrice(itemID, price, minPrice, curve) — called by AHScan after scan.
+-- StorePrice(itemID, price, minPrice, curve, bait) — called by AHScan after scan.
 -- `curve` is the compact price-by-quantity summary from BuildDepthCurve.
 -- A market this thin whose lowest listing is this many times the item's
 -- normal price is not believed for selling (a lone troll listing); after
@@ -584,11 +498,10 @@ local function HigherRankReference(cache, itemID)
     return ref
 end
 
-function Pricing.StorePrice(itemID, price, minPrice, curve)
-    if not itemID or not price then return end
-    local cache = GAM:GetRealmCache()
-    local old, now = cache[itemID], time()
-    local lowest = tonumber(minPrice) or price
+-- Whether an item's lowest listing is believed as a sale price. Returns the item's normal
+-- price, since when the listing is not believed (nil when it is), and what to use instead.
+local function JudgeLowest(cache, itemID, lowest, curve, now)
+    local old = cache[itemID]
     -- The item's normal lowest price, from GAM's own scans: it follows a lower
     -- price at once and a higher one slowly, and a suspicious scan does not
     -- move it.
@@ -613,6 +526,16 @@ function Pricing.StorePrice(itemID, price, minPrice, curve)
     else
         normal = lowest
     end
+    return normal, since, saleRef
+end
+
+-- bait: likely bait at the lowest price (PostingModel.FindBait), kept so the Posting
+-- tab still knows after /reload. Costs and sale values do not read it.
+function Pricing.StorePrice(itemID, price, minPrice, curve, bait)
+    if not itemID or not price then return end
+    local cache, now = GAM:GetRealmCache(), time()
+    local lowest = tonumber(minPrice) or price
+    local normal, since, saleRef = JudgeLowest(cache, itemID, lowest, curve, now)
     -- Store only price + timestamp; raw order-book arrays are no longer persisted
     -- to SavedVariables (they caused progressive lag after multiple scans).
     cache[itemID] = {
@@ -621,17 +544,58 @@ function Pricing.StorePrice(itemID, price, minPrice, curve)
         curve = type(curve) == "table" and curve or nil,
         ts    = now,
         normal = normal,
-        unreliable = suspicious or nil,
+        unreliable = since and true or nil,
         unreliableSince = since,
         saleRef = saleRef,
+        bait = bait,
     }
+    if not since then GAM.PriceHistory.Record(itemID, bait and bait.nextPrice or lowest) end
     if GAM.State and GAM.State.BumpPriceRevision then GAM.State.BumpPriceRevision(itemID) end
     if GAM.Log.Verbose then GAM.Log.Verbose("Stored price: itemID=%s price=%s", tostring(itemID), tostring(price)) end
 end
 
--- A completed scan found nobody listing the item: the saved depth says so (0
--- listed, whole market read). The last prices stay as a reference, with the time
--- they were seen, so they go stale as usual.
+-- The listings left after the player bought the cheapest ones. This is no new look at
+-- the market: the prices keep their age, and the normal and usual prices don't move.
+function Pricing.StoreLeft(itemID, price, lowest, curve, bait)
+    local cache = GAM:GetRealmCache()
+    local entry = cache[itemID]
+    if not entry then return end
+    -- A price not believed before the purchase isn't believed for having gone up.
+    if not entry.unreliable then
+        local _, since, saleRef = JudgeLowest(cache, itemID, lowest, curve, time())
+        entry.unreliable, entry.unreliableSince, entry.saleRef = since and true or nil, since, saleRef
+    end
+    entry.price, entry.minPrice, entry.curve, entry.bait = price, lowest, curve, bait
+    if GAM.State and GAM.State.BumpPriceRevision then GAM.State.BumpPriceRevision(itemID) end
+end
+
+-- What the Auction House quoted per unit, by quantity, when that was more than a vendor
+-- asks. It is newer than the last scan; a new scan replaces these records.
+function Pricing.StoreQuote(itemID, quantity, unitPrice)
+    local entry = GAM:GetRealmCache()[itemID]
+    if not entry then return end
+    entry.quotes = entry.quotes or {}
+    if entry.quotes[quantity] == unitPrice then return end
+    entry.quotes[quantity] = unitPrice
+    GAM.State.BumpPriceRevision(itemID)
+end
+
+-- What those quotes say per unit about buying `quantity`. The cheapest listings go first,
+-- so more units never cost less each. Returns the least it can cost (from quotes for as
+-- many or fewer) and the most (from quotes for more); each nil when no quote says.
+function Pricing.QuotesSinceScan(itemID, quantity)
+    local entry = GAM:GetRealmCache()[itemID]
+    local least, most
+    for quoted, unitPrice in pairs(entry and entry.quotes or {}) do
+        if quoted <= quantity then least = math.max(least or 0, unitPrice)
+        else most = math.min(most or math.huge, unitPrice) end
+    end
+    return least, most
+end
+
+-- Nobody lists the item, by a completed scan or because the player bought the last ones:
+-- the saved depth says so (0 listed, whole market read). The last prices stay as a
+-- reference, with the time they were seen, so they go stale as usual.
 function Pricing.StoreNotListed(itemID)
     local entry = itemID and GAM:GetRealmCache()[itemID]
     if entry then
@@ -648,6 +612,28 @@ function Pricing.UnreliableSale(itemID)
     return nil, false
 end
 
+-- What to count on when selling later: the price, but no more than SALE_OVER_USUAL times
+-- the usual one. A price far above usual has mostly fallen back by the next scan, however
+-- many are listed (measured 2026-12-25, ROADMAP F18). Second value: the usual price when
+-- it lowered the price.
+Pricing.SALE_OVER_USUAL = 1.25
+function Pricing.ExpectedSale(itemID, price)
+    local usual = price and GAM.PriceHistory.Usual(itemID)
+    local most = usual and math.floor(usual * Pricing.SALE_OVER_USUAL + 0.5)
+    if most and price > most then return most, usual end
+    return price, nil
+end
+
+-- One line for tooltips when a result's output counts on that instead of the lowest
+-- listing; nil when it does not, also when a vendor's price or a troll's decides.
+function Pricing.ExpectedSaleNote(output)
+    local entry = output and output.itemID and GAM:GetRealmCache()[output.itemID]
+    if not entry or output.vendorPrice or Pricing.ListedUnits(output.itemID) == 0 then return nil end
+    local counted, usual = Pricing.ExpectedSale(output.itemID, entry.minPrice)
+    if not usual or output.unitPrice ~= counted then return nil end
+    return string.format(GAM.L["SALE_COUNTS_ON"], Pricing.FormatPrice(counted), Pricing.FormatPrice(entry.minPrice))
+end
+
 -- Units listed for this item at the last scan of the active market (every seller), from
 -- the saved depth summary, so it survives /reload. Second value: whether that count is the
 -- whole market (false when the scan stopped early; then it is only a lower bound).
@@ -657,6 +643,19 @@ function Pricing.ListedUnits(itemID)
     local listed = curve and tonumber(curve.listed)
     if not listed then return nil end
     return listed, curve.full ~= false
+end
+
+-- The same without the player's own auctions: how many can be bought.
+function Pricing.BuyableUnits(itemID)
+    local listed, wholeMarket = Pricing.ListedUnits(itemID)
+    if not listed then return nil end
+    return listed - (GAM:GetRealmCache()[itemID].curve.own or 0), wholeMarket
+end
+
+-- Whether the last scan read the whole market and nobody else lists the item.
+function Pricing.NoneToBuy(itemID)
+    local buyable, wholeMarket = Pricing.BuyableUnits(itemID)
+    return buyable == 0 and wholeMarket
 end
 
 -- ===== Manual input prices =====

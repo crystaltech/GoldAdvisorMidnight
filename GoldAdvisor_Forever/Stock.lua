@@ -132,11 +132,14 @@ function Stock.SaveListed(auctions, soldPending, soldByAuction)
         if auction.auctionID then present[auction.auctionID] = true end
     end
     -- Auctions from the last read that are gone and past their expiry
-    -- expired: their unsold units are in the mailbox until it is read.
+    -- expired: their unsold units are in the mailbox until it is read. Cancelled
+    -- ones are left out: InMail counts those from the history.
+    local history = GAM.CraftHistory.Store()
+    local cancelled = history and history.cancelledAuctions or {}
     saved.carried = saved.carried or {}
     for itemID, entries in pairs(saved.auctions or {}) do
         for _, e in ipairs(entries) do
-            if e.id and not present[e.id] and e.at and e.at <= now and e.at > (saved.mailAt or 0) then
+            if e.id and not present[e.id] and not cancelled[e.id] and e.at and e.at <= now and e.at > (saved.mailAt or 0) then
                 local qty = e.qty - ((soldByAuction or {})[e.id] or 0)
                 if qty > 0 then saved.carried[itemID] = (saved.carried[itemID] or 0) + qty end
             end
@@ -205,6 +208,15 @@ function Stock.Listed(itemID)
     return (Outstanding(itemID))
 end
 
+-- Units that showed as sold at the last read of your auctions and whose gold
+-- has not been collected since.
+function Stock.SoldInMail(itemID)
+    local saved = Saved()
+    if not (saved and saved.listedAt) then return 0 end
+    local _, _, sold = Since(saved.listedAt)
+    return math.max(0, ((saved.soldAtRead or {})[itemID] or 0) - (sold[itemID] or 0))
+end
+
 -- Cancelled auctions come back by mail straight away; expired ones when
 -- their time runs out.
 function Stock.InMail(itemID)
@@ -216,42 +228,75 @@ function Stock.InMail(itemID)
     return (saved.mail[itemID] or 0) + (cancelled[itemID] or 0) + expired + ((saved.carried or {})[itemID] or 0)
 end
 
--- { total, held (bags + banks), listed, mail, listedAt }
+-- { total, held (bags + banks), listed, mail, others (on your other characters), listedAt }
 function Stock.Owned(itemID)
     local plan = GAM.CraftPlan
     local held = plan and plan.Count and plan.Count(itemID) or 0
     local listed, mail = Stock.Listed(itemID), Stock.InMail(itemID)
+    local others = 0
+    for _, holder in ipairs(GAM.OtherCharacters.Holders(itemID)) do others = others + holder.qty + holder.listed end
     local saved = Saved()
-    return { total = held + listed + mail, held = held, listed = listed, mail = mail,
+    return { total = held + listed + mail + others, held = held, listed = listed, mail = mail, others = others,
         listedAt = saved and saved.listedAt }
 end
 
--- Units you sold per day, from your own recorded sales, and how many days
--- of sales that rate is based on. When the last few days sold slower than
--- the two weeks (a boom has ended), the slower rate is used: suggestions
--- follow the market down straight away and up only as sales confirm it.
-function Stock.SalesPerDay(itemID)
+-- Sales and expired auctions per item over the last RATE_DAYS, from every
+-- character whose stock counts (see Owned). Only this character's log grows
+-- while it is played, so the lists are rebuilt when that changes.
+local function RecentResults()
+    return Cached("results", function()
+        local byItem, since = {}, Now() - Stock.RATE_DAYS * 86400
+        local function Add(character)
+            for _, event in ipairs(GAM.CraftHistory.Events({ since = since, character = character })) do
+                if event.kind == "sold" or event.kind == "expired" then
+                    byItem[event.itemID] = byItem[event.itemID] or {}
+                    table.insert(byItem[event.itemID], event)
+                end
+            end
+        end
+        Add(nil)
+        for _, key in ipairs(GAM.OtherCharacters.Keys()) do Add(key) end
+        return byItem
+    end)
+end
+
+-- How your auctions of an item ended over the last RATE_DAYS: units sold and
+-- expired, and the first and last time (nil without any). perDay is your sales
+-- rate and days what it is based on; nil without sales. When the last few days
+-- sold slower than the two weeks (a boom has ended), the slower rate is used:
+-- suggestions follow the market down straight away and up only as sales confirm it.
+function Stock.Results(itemID)
     local now = Now()
     local since, recentSince = now - Stock.RATE_DAYS * 86400, now - Stock.RECENT_DAYS * 86400
-    local sold, recent, first = 0, 0, nil
-    for _, event in ipairs(GAM.CraftHistory and GAM.CraftHistory.Events({ kind = "sold", itemID = itemID, since = since }) or {}) do
-        sold = sold + event.qty
-        if event.t >= recentSince then recent = recent + event.qty end
-        first = math.min(first or event.t, event.t)
+    local out, recent, firstSale = { sold = 0, expired = 0 }, 0, nil
+    for _, event in ipairs(RecentResults()[itemID] or {}) do
+        if event.t >= since then
+            out[event.kind] = out[event.kind] + event.qty
+            out.first, out.last = math.min(out.first or event.t, event.t), math.max(out.last or event.t, event.t)
+            if event.kind == "sold" then
+                if event.t >= recentSince then recent = recent + event.qty end
+                firstSale = math.min(firstSale or event.t, event.t)
+            end
+        end
     end
-    if sold <= 0 then return nil end
+    if out.sold <= 0 then return out end
     -- At least a day, so one early sale is not read as a huge rate.
-    local days = math.max(1, math.min(Stock.RATE_DAYS, (now - first) / 86400))
-    local rate = sold / days
+    local days = math.max(1, math.min(Stock.RATE_DAYS, (now - firstSale) / 86400))
+    local rate = out.sold / days
     if days > Stock.RECENT_DAYS then rate = math.min(rate, recent / Stock.RECENT_DAYS) end
-    if rate <= 0 then return nil end
-    return rate, days
+    if rate > 0 then out.perDay, out.days = rate, days end
+    return out
+end
+
+function Stock.SalesPerDay(itemID)
+    local results = Stock.Results(itemID)
+    return results.perDay, results.days
 end
 
 -- A note for Add to Queue when the player already owns plenty of what the
 -- plan makes: nil when stock is low. Never blocks the add.
 function Stock.QueueWarning(itemIDs, expected)
-    local owned = { total = 0, held = 0, listed = 0, mail = 0 }
+    local owned = { total = 0, held = 0, listed = 0, mail = 0, others = 0 }
     local rate, name = 0, nil
     for _, id in ipairs(itemIDs or {}) do
         local one = Stock.Owned(id)
@@ -261,6 +306,7 @@ function Stock.QueueWarning(itemIDs, expected)
     end
     if owned.total <= 0 then return nil end
     local parts = L("WF_STOCK_PARTS", "%d in bags or banks, %d listed, %d in the mailbox", owned.held, owned.listed, owned.mail)
+    if owned.others > 0 then parts = parts .. L("WF_STOCK_OTHERS", ", %d on other characters", owned.others) end
     if rate > 0 then
         local days = owned.total / rate
         if days < Stock.WELL_STOCKED_DAYS then return nil end
@@ -283,9 +329,9 @@ Stock.MAIL_WARN_DAYS = 3
 
 -- Login reminders for every character: auctions that have expired since the
 -- last visit (their items wait in the mailbox), and Auction House mail about
--- to run out. Returns a list of lines.
-function Stock.Reminders()
-    local lines, now = {}, Now()
+-- to run out. Returns a list of { text, own (this character), expired }.
+function Stock.MailDue()
+    local due, now, own = {}, Now(), Saved()
     local chars = GAM.db and GAM.db.craftHistory and GAM.db.craftHistory.characters or {}
     local names = {}
     for key in pairs(chars) do names[#names + 1] = key end
@@ -294,14 +340,21 @@ function Stock.Reminders()
         local saved = chars[key].stock
         local who = saved and saved.name or L("STOCK_THIS_CHAR", "This character")
         if saved and saved.nextExpire and saved.nextExpire <= now and (saved.mailAt or 0) < saved.nextExpire then
-            lines[#lines + 1] = L("STOCK_REMIND_EXPIRED", "%s: auctions have expired; the items are waiting in the mailbox.", who)
+            due[#due + 1] = { own = saved == own, expired = true,
+                text = L("STOCK_REMIND_EXPIRED", "%s: auctions have expired; the items are waiting in the mailbox.", who) }
         end
         if saved and saved.mailExpire and saved.mailExpire - now < Stock.MAIL_WARN_DAYS * 86400 then
             local days = math.max(0, math.floor((saved.mailExpire - now) / 86400))
-            lines[#lines + 1] = saved.mailExpire <= now
+            due[#due + 1] = { own = saved == own, text = saved.mailExpire <= now
                 and L("STOCK_REMIND_MAIL_GONE", "%s: some Auction House mail may have run out.", who)
-                or L("STOCK_REMIND_MAIL", "%s: Auction House mail runs out in %d days; collect it.", who, days)
+                or L("STOCK_REMIND_MAIL", "%s: Auction House mail runs out in %d days; collect it.", who, days) }
         end
     end
+    return due
+end
+
+function Stock.Reminders()
+    local lines = {}
+    for _, due in ipairs(Stock.MailDue()) do lines[#lines + 1] = due.text end
     return lines
 end

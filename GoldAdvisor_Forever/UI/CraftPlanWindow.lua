@@ -14,11 +14,18 @@ local busyRefresh = false
 local shoppingAwaitingMaterials
 local visibleRows = 0
 local rankProposal, editing, nextAction
+-- The completed count typed for a plan under review, kept through refreshes
+-- until it is confirmed or cancelled: { plan, text }.
+local reviewDraft
 local embedded, viewMode = false, "queue"
 local Plan = GAM.CraftPlan
 local FinishEditing
 -- In the workspace tab the queue follows the theme; the standalone window
 -- keeps its own dark backdrop and fixed colors.
+local function Muted()
+    local common = GAM.UI.MainWindowCommon
+    return embedded and common and common.ThemeHex and common.ThemeHex("muted") or "|cffaaaaaa"
+end
 local function Accent()
     local common = GAM.UI.MainWindowCommon
     return embedded and common and common.ThemeHex and common.ThemeHex("accent") or "|cffffdf70"
@@ -58,6 +65,10 @@ end
 -- saves the quantity being typed and runs the action it showed with the
 -- window's redraws held, then redraws once.
 local clickActive, refreshWaiting = false, false
+-- A changed queue needs other amounts than Quick Buy last listed.
+local function RefreshQuickBuy()
+    if GAM.QuickBuy and GAM.QuickBuy.RefreshPresentation then GAM.QuickBuy.RefreshPresentation() end
+end
 local function RunClick(action, ...)
     clickActive = true
     -- Protected so that a failing action cannot leave every later redraw
@@ -68,6 +79,7 @@ local function RunClick(action, ...)
     clickActive = false
     if refreshWaiting then
         refreshWaiting = false
+        RefreshQuickBuy()
         UI.Refresh()
     end
     if not ok then error(err, 0) end
@@ -106,6 +118,7 @@ FinishEditing = function(cancel)
     end
     draft.box:SetText(tostring(draft.plan.target))
     if not ok then Report(ok, err) end
+    if not clickActive then RefreshQuickBuy() end
     UI.Refresh()
     return ok
 end
@@ -117,6 +130,10 @@ local function Row(index)
     row:SetPoint("RIGHT", host, "RIGHT")
     row.bg = row:CreateTexture(nil, "BACKGROUND"); row.bg:SetAllPoints()
     row.bg:SetColorTexture(1, 1, 1, index % 2 == 1 and 0.055 or 0.015)
+    -- The gold stripe of a selected strategy: this is the material the Buy button buys.
+    row.accent = row:CreateTexture(nil, "ARTWORK"); row.accent:SetWidth(3)
+    row.accent:SetPoint("TOPLEFT", 0, -1); row.accent:SetPoint("BOTTOMLEFT", 0, 1)
+    row.accent:SetColorTexture(1, 0.82, 0, 0.9)
     row.label = Text(row); row.label:SetPoint("TOPLEFT", 10, -8); row.label:SetPoint("RIGHT", row, "RIGHT", -302, 0)
     row.amount = Text(row); row.amount:SetPoint("TOPRIGHT", row, "TOPRIGHT", -12, -10); row.amount:SetWidth(210)
     row.action = Button(row, "", 100, function() if row.click then row.click() end end)
@@ -141,11 +158,12 @@ local function Row(index)
             editing = editing or {plan = row.editPlan, box = self}
             FinishEditing()
         else
+            reviewDraft = {plan = row.reviewPlan, text = self:GetText()}
             self:ClearFocus()
         end
     end)
     row.edit:SetScript("OnEscapePressed", function(self)
-        if row.editPlan then FinishEditing(true) else self:ClearFocus() end
+        if row.editPlan then FinishEditing(true) else reviewDraft = nil; self:ClearFocus() end
     end)
     row.editLabel = Text(row)
     row.editLabel:SetPoint("RIGHT", row.edit, "LEFT", -10, 0)
@@ -183,16 +201,21 @@ local function LayoutRows()
     local offset = 0
     for i = 1, visibleRows do
         local row = rows[i]
-        local reserve = (row.action:IsShown() or row.secondary:IsShown() or row.edit:IsShown()
-            or row.amount:GetText() ~= "") and (row.edit:IsShown() and 312 or 180) or 20
+        -- The client gives nil for an empty text.
+        local hasRightSide = (row.amount:GetText() or "") ~= "" or row.action:IsShown() or row.secondary:IsShown() or row.edit:IsShown()
+        local labelX = row.kind == "step" and 24 or 10
         row.label:ClearAllPoints()
-        row.label:SetPoint("TOPLEFT", row.kind == "step" and 24 or 10, -8)
+        row.label:SetPoint("TOPLEFT", labelX, -8)
         local quantityX = embedded and math.floor(width * 0.6)
             or math.min(width - 230, math.max(340, width * 0.62))
         row.amount:ClearAllPoints()
         row.amount:SetPoint("TOPLEFT", row, "TOPLEFT", quantityX, -8)
         row.amount:SetWidth(math.max(60, width - quantityX - 10))
-        row.label:SetWidth(math.max(1, row.amount:GetText() ~= "" and quantityX - 40 or width - reserve))
+        local labelWidth = hasRightSide and quantityX - 40 or width - labelX - 10
+        if row.kind == "review" then   -- its box and button stand to the right, with their margins
+            labelWidth = width - labelX - row.edit:GetWidth() - row.action:GetWidth() - 44
+        end
+        row.label:SetWidth(math.max(1, labelWidth))
         local height = math.max(row.kind == "section" and 32 or 36, row.label:GetStringHeight() + 16, row.amount:GetStringHeight() + 16)
         if embedded and row.kind == "plan" then
             row.label:SetWidth(math.max(1, width - 20))
@@ -234,6 +257,14 @@ function UI.Refresh()
             end
             shoppingAwaitingMaterials = awaiting
         end
+        -- What the main button buys here and now; the material's row is marked with it.
+        local purchase, purchaseProblem
+        if embedded and viewMode == "shopping" and GAM.QuickBuy.GetContext() then
+            local view = GAM.QuickBuy.GetPresentation()
+            purchase = view and view.entry and view or nil
+            purchaseProblem = view and view.problem
+        end
+        local unconfirmedNotice = Plan.UnconfirmedNotice()
         local index = 0
         local function Add(label, amount, action, click, otherText, other, tip)
             index = index + 1
@@ -249,6 +280,7 @@ function UI.Refresh()
             row.label:SetText(label); row.amount:SetText(amount or "")
             row.click, row.other, row.tip, row.itemID, row.editPlan = click, other, tip, nil, nil
             row.purchaseItemID = nil
+            row.accent:Hide()
             row.action:SetWidth(100)
             row.action:ClearAllPoints(); row.action:SetPoint("RIGHT", row, "RIGHT", -8, 0)
             row.action:SetText(action or ""); row.action:SetShown(action ~= nil)
@@ -259,23 +291,34 @@ function UI.Refresh()
             return row
         end
         local function Section(label, caption)
-            local row = Add(Accent() .. label .. "|r", caption and "|cffaaaaaa" .. caption .. "|r")
+            local row = Add(Accent() .. label .. "|r", caption and Muted() .. caption .. "|r")
             row.kind = "section"
             row.bg:SetColorTexture(1, 1, 1, 0.035)
             return row
         end
-        title:SetText(#data.plans == 1 and L("WF_PLAN_TITLE_ONE", "Craft Plan · %d strategy", #data.plans)
-            or L("WF_PLAN_TITLE_MANY", "Craft Plan · %d strategies", #data.plans))
+        title:SetText(#data.plans == 1 and L("WF_PLAN_TITLE_ONE", "Queue · %d strategy", #data.plans)
+            or L("WF_PLAN_TITLE_MANY", "Queue · %d strategies", #data.plans))
         local empty = #data.plans == 0 and next(data.incoming) == nil
         if empty then
-            Add(Accent() .. L("WF_QUEUE_EMPTY_TITLE", "Your craft queue is empty") .. "|r\n"
-                .. L("WF_QUEUE_EMPTY_BODY", "Select a strategy, then choose Add to Queue in Details."))
+            Add(Accent() .. L("WF_QUEUE_EMPTY_TITLE", "Your queue is empty") .. "|r\n"
+                .. L("WF_QUEUE_EMPTY_BODY", "On the Strats tab, pick a craft and press its gold Queue button. What it needs then shows on the Shopping tab."))
         else
 
         if not embedded or viewMode == "shopping" then
+        if unconfirmedNotice then
+            -- First: whether these arrived decides what is still missing.
+            Add("|cffffaa55" .. unconfirmedNotice .. "|r").kind = "section"
+            for id, incoming in pairs(data.incoming) do
+                if incoming.unconfirmed then
+                    local itemID = id
+                    Add(Name(id) .. "\n|cffcccc88" .. GAM.L["WF_UNCONFIRMED_ROW"] .. "|r", tostring(incoming.unconfirmed)).itemID = id
+                    Add(GAM.L["WF_UNCONFIRMED_CLEAR"], "", GAM.L["WF_CLEAR_HOLD"], function() Plan.ClearUnconfirmed(itemID) end)
+                end
+            end
+        end
         Section((GAM.L and GAM.L["WF_MATERIALS"] or "Materials to buy"), (GAM.L and GAM.L["WF_QUANTITY"] or "Quantity needed"))
         if #projection.buys > 0 then Add((GAM.L and GAM.L["WF_SELECT_MATERIAL"] or "Select a material below to buy it.")) end
-        if #projection.buys == 0 then Add("|cff88cc99" .. L("WF_ACCOUNTED", "All materials accounted for") .. "|r") end
+        if #projection.buys == 0 and not unconfirmedNotice then Add("|cff88cc99" .. L("WF_ACCOUNTED", "All materials accounted for") .. "|r") end
         -- Gold guard: warn before a shopping trip the player cannot finish,
         -- and offer craft counts that fit while keeping the reserve.
         local budget = GAM.CraftPlanBudget and GAM.CraftPlanBudget.Check(projection)
@@ -323,12 +366,21 @@ function UI.Refresh()
             row.largeText = true
         end
         for _, buy in ipairs(projection.buys) do
-            local source = GAM.VendorPrices.ResolvePurchase(buy.itemID, buy.quantity)
-            local row = Add(Name(buy.itemID, buy.name) .. "\n|cffaaaaaa" .. (source == "vendor" and (GAM.L and GAM.L["WF_VENDOR"] or "Vendor") or (GAM.L and GAM.L["WF_AH"] or "Auction House")) .. "|r",
+            -- At a vendor: what it asks now, as the button below does.
+            local offer = GAM.VendorPrices.GetMerchantOffer(buy.itemID)
+            local source = GAM.VendorPrices.ResolvePurchase(buy.itemID, buy.quantity, nil, offer)
+            local row = Add(Name(buy.itemID, buy.name) .. "\n" .. Muted() .. (source == "vendor" and (GAM.L and GAM.L["WF_VENDOR"] or "Vendor") or (GAM.L and GAM.L["WF_AH"] or "Auction House")) .. "|r",
                 tostring(buy.quantity))
             row.itemID = buy.itemID
             row.purchaseItemID = buy.itemID
+            row.accent:SetShown(purchase ~= nil and purchase.entry.itemID == buy.itemID)
             row.tip = (GAM.L and GAM.L["WF_BUY_MATERIAL_TIP"] or "Click to buy this material. Other shortages stay on your shopping list.")
+            local elsewhere = GAM.OtherCharacters.Summary(buy.itemID)
+            if elsewhere then
+                row.label:SetText(row.label:GetText() .. "\n|cff8cccff" .. elsewhere .. "|r")
+                row.tip = row.tip .. "\n\n" .. GAM.L["OC_SHOPPING_TIP"] .. "\n"
+                    .. table.concat(GAM.OtherCharacters.TooltipLines(buy.itemID), "\n")
+            end
             if source ~= "vendor" and GAM.AHScan and GAM.AHScan.ComputePriceForQty then
                 local _, _, _, _, _, depth = GAM.AHScan.ComputePriceForQty(buy.itemID, buy.quantity)
                 if depth and depth.incomplete then
@@ -338,10 +390,10 @@ function UI.Refresh()
             end
         end
         for id, incoming in pairs(data.incoming) do
-            local row = Add(Name(id) .. "\n|cffcccc88" .. L("WF_MAIL_ROW", "Purchased; collect from mailbox before crafting.") .. "|r", tostring(incoming.quantity))
-            row.itemID = id
-            if Plan.ConfirmDelivery then
-                local itemID, quantity = id, incoming.quantity
+            local itemID, quantity = id, incoming.quantity - (incoming.unconfirmed or 0)
+            if quantity > 0 then
+                local row = Add(Name(id) .. "\n|cffcccc88" .. L("WF_MAIL_ROW", "Purchased; collect from mailbox before crafting.") .. "|r", tostring(quantity))
+                row.itemID = id
                 Add((GAM.L and GAM.L["WF_COLLECT_CONFIRM"] or "Already collected? Confirm only after receiving this delivery."), "", (GAM.L and GAM.L["WF_COLLECTED"] or "Collected"), function()
                     Plan.ConfirmDelivery(itemID, quantity)
                 end)
@@ -349,7 +401,7 @@ function UI.Refresh()
         end
         end -- shopping
         if not embedded or viewMode == "queue" then
-        Section((GAM.L and GAM.L["WF_QUEUE_CONCENTRATION_OFF"] or "Craft queue · Concentration off"), (GAM.L and GAM.L["WF_READY"] or "Remaining / Ready"))
+        Section((GAM.L and GAM.L["WF_QUEUE_CONCENTRATION_OFF"] or "Queue"), (GAM.L and GAM.L["WF_READY"] or "Remaining / Ready"))
         -- Plans of one recipe share the same surplus: offer extras once.
         local extrasOffered = {}
         local function ExtraOffer(plan)
@@ -414,10 +466,18 @@ function UI.Refresh()
             end
             if plan.needsReview then
                 local review = Add("|cffffaa55" .. L("WF_VERIFY_PROGRESS_TITLE", "Verify completed final crafts.") .. "|r\n"
-                    .. L("WF_VERIFY_PROGRESS_BODY", "Enter the total completed count, including crafts outside GAM, then Confirm."), "", (GAM.L and GAM.L["WF_CONFIRM"] or "Confirm"), nil)
+                    .. L("WF_VERIFY_PROGRESS_BODY", "Enter the total completed count, including crafts outside GAF, then Confirm."), "", (GAM.L and GAM.L["WF_CONFIRM"] or "Confirm"), nil)
+                review.kind = "review"
+                review.edit:ClearAllPoints(); review.edit:SetPoint("RIGHT", review.action, "LEFT", -16, 0)
                 review.edit:Show(); review.edit:SetEnabled(not Plan.IsBusy())
-                if not review.edit:HasFocus() then review.edit:SetText(tostring(plan.completed)) end
-                review.click = function() Report(Plan.ReviewProgress(saved, review.edit:GetText())) end
+                review.reviewPlan = saved
+                local draft = reviewDraft and reviewDraft.plan == saved and reviewDraft.text
+                if not review.edit:HasFocus() then review.edit:SetText(draft or tostring(plan.completed)) end
+                review.click = function()
+                    local ok, err = Plan.ReviewProgress(saved, review.edit:GetText())
+                    if ok then reviewDraft = nil end
+                    Report(ok, err)
+                end
                 review.action:SetEnabled(not Plan.IsBusy())
             end
             local stepNumber = 0
@@ -440,7 +500,7 @@ function UI.Refresh()
                     for _, reagent in ipairs(node.reagents) do
                         parts[#parts + 1] = reagent.quantity .. " x " .. Name(reagent.itemID, reagent.name)
                     end
-                    local row = Add("|cff999999" .. stepNumber .. ".|r " .. node.name .. RankIcon(node.outputItemID) .. (task.final and " |cffaaaaaa" .. L("WF_FINAL_TAG", "(final)") .. "|r" or ""),
+                    local row = Add(Muted() .. stepNumber .. ".|r " .. node.name .. RankIcon(node.outputItemID) .. (task.final and " " .. Muted() .. L("WF_FINAL_TAG", "(final)") .. "|r" or ""),
                         L("WF_STEP_COUNTS", "%d remaining  ·  %s ready", task.crafts,
                             (task.ready > 0 and "|cff88dd99" or "|cffccaa77") .. task.ready .. "|r"),
                         nil, nil, nil, nil, table.concat(parts, "\n"))
@@ -451,6 +511,8 @@ function UI.Refresh()
                     if station then
                         row.label:SetText(row.label:GetText() .. "\n" .. L("WF_STATION_LINE", "Needs: %s", station)
                             .. (stationMet == nil and "" or (" " .. Dot(stationMet and "ok" or "warn"))))
+                        local help = not stationMet and GAM.Camp.StationHelp(station)
+                        if help then row.tip = row.tip .. "\n\n" .. help end
                     end
                     row.itemID = nil
                 end
@@ -471,7 +533,7 @@ function UI.Refresh()
             end
             end -- unfinished plan
         end
-        if #data.plans == 0 then Add((GAM.L and GAM.L["WF_EMPTY_QUEUE"] or "Select a strategy and use Add to Queue in Details.")) end
+        if #data.plans == 0 then Add((GAM.L and GAM.L["WF_EMPTY_QUEUE"] or "On the Strats tab, pick a craft and press its gold Queue button.")) end
 
         local outputRows = Plan.OutputSummary(projection)
         if #outputRows > 0 then Section((GAM.L and GAM.L["WF_OUTPUTS"] or "Crafted outputs and leftovers"), (GAM.L and GAM.L["WF_OUTPUT_COUNTS"] or "Recorded / Free (bags + banks)")) end
@@ -481,7 +543,7 @@ function UI.Refresh()
                 L("WF_RECORDED_COUNT", "%d recorded", output.produced) .. "\n" .. FreeText(output), nil, nil, nil, nil,
                 (output.currentEstimate and L("WF_CURRENT_ESTIMATE_TIP", "Break-even uses current material prices and your expected yield, including Multicraft and Resourcefulness and the AH cut.")
                     or L("WF_SAVED_ESTIMATE_TIP", "Break-even from the strategy's pricing estimate, including expected bonus procs; recalculated when you change the craft count.")) .. "\n"
-                .. L("WF_OUTPUT_TIP", "These are estimates, not actual acquisition costs. Recorded includes GAM batches only. Free counts your bags, bank, reagent bank and Warband bank, excludes all queue reservations, and may include previously owned stock. Free items may be sold or kept."))
+                .. L("WF_OUTPUT_TIP", "These are estimates, not actual acquisition costs. Recorded includes GAF batches only. Free counts your bags, bank, reagent bank and Warband bank, excludes all queue reservations, and may include previously owned stock. Free items may be sold or kept."))
             row.itemID = output.itemID
         end
         local hasHistory = false
@@ -521,12 +583,13 @@ function UI.Refresh()
         if busy then
             label = (GAM.L and GAM.L["WF_CRAFTING"] or "Crafting...")
         elseif #data.plans == 0 then
-            label = (GAM.L and GAM.L["WF_ADD_FROM_DETAILS"] or "Add strategies from Details")
+            label = (GAM.L and GAM.L["WF_ADD_FROM_DETAILS"] or "Pick crafts on the Strats tab")
+        elseif needsReview and not nextTask then
+            -- Before buying: what is missing depends on the count.
+            label = (GAM.L and GAM.L["WF_CONFIRM_PROGRESS"] or "Confirm progress above")
         elseif openBuys > 0 then
             label, action = (GAM.L and GAM.L["WF_BUY_MISSING"] or "Buy missing materials"), function() Plan.Buy() end
             if embedded then label, action = (GAM.L and GAM.L["WF_VIEW_SHOPPING"] or "View shopping list"), function() GAM.UI.MainWindow.OpenWorkspace("shopping") end end
-        elseif needsReview and not nextTask then
-            label = (GAM.L and GAM.L["WF_CONFIRM_PROGRESS"] or "Confirm progress above")
         elseif nextTask then
             local opened = ProfessionsFrame and ProfessionsFrame:IsShown()
             if allocation then
@@ -559,8 +622,10 @@ function UI.Refresh()
                 label = (GAM.L and GAM.L["WF_UNAVAILABLE"] or "Craft unavailable")
                 status:SetText(tostring(amount))
             end
+        elseif #projection.tasks == 0 and embedded and Plan.HasUnsoldOutputs(projection) then
+            label, action = L("WF_POST_OUTPUTS", "Post what you made"), function() GAM.UI.MainWindow.OpenWorkspace("posting") end
         elseif #projection.tasks > 0 then
-            label = next(data.incoming) and (GAM.L and GAM.L["WF_COLLECT_MAIL"] or "Collect materials from mailbox") or (GAM.L and GAM.L["WF_WAIT_MATERIALS"] or "Waiting for materials")
+            label = unconfirmedNotice or next(data.incoming) and (GAM.L and GAM.L["WF_COLLECT_MAIL"] or "Collect materials from mailbox") or (GAM.L and GAM.L["WF_WAIT_MATERIALS"] or "Waiting for materials")
         else
             for _, saved in ipairs(data.plans) do
                 if saved.optionalExtra and saved.completed < saved.target then
@@ -589,28 +654,30 @@ function UI.Refresh()
                 if context and not available then label = (GAM.L and GAM.L["WF_NONE_HERE"] or "No materials to buy here") end
                 if available and not busy then action = function() Plan.Buy() end end
             else
-                label = next(data.incoming) and (GAM.L and GAM.L["WF_COLLECT_MAIL"] or "Collect materials from mailbox") or (GAM.L and GAM.L["WF_ACCOUNTED"] or "All materials accounted for")
+                label = unconfirmedNotice or next(data.incoming) and (GAM.L and GAM.L["WF_COLLECT_MAIL"] or "Collect materials from mailbox") or (GAM.L and GAM.L["WF_ACCOUNTED"] or "All materials accounted for")
                 for _, task in ipairs(projection.tasks) do
                     if task.ready > 0 and not task.plan.needsReview then
-                        label, action = (GAM.L and GAM.L["WF_VIEW_QUEUE"] or "View craft queue"), function() GAM.UI.MainWindow.OpenWorkspace("queue") end
+                        label, action = (GAM.L and GAM.L["WF_VIEW_QUEUE"] or "View queue"), function() GAM.UI.MainWindow.OpenWorkspace("queue") end
                         break
                     end
                 end
             end
         end
-        if embedded and viewMode == "shopping" and GAM.QuickBuy and GAM.QuickBuy.GetPresentation then
-            local purchase = GAM.QuickBuy.GetPresentation()
-            if purchase and purchase.entry and GAM.QuickBuy.GetContext() then
-                status:SetText(purchase.item .. " · " .. purchase.quantity .. "\n" .. purchase.message)
-                label = purchase.label
-                action = purchase.enabled and function() GAM.QuickBuy.Buy() end or nil
-            end
+        if purchase then
+            status:SetText(purchase.item .. " · " .. purchase.quantity .. "\n" .. purchase.message)
+            label = purchase.label
+            local shownItemID, shownQuantity = purchase.entry.itemID, purchase.units
+            action = purchase.enabled and function() GAM.QuickBuy.Buy(nil, shownItemID, shownQuantity) end or nil
+        elseif purchaseProblem then
+            status:SetText(purchaseProblem)
         end
         if embedded then
             nextButton:ClearAllPoints(); nextButton:SetPoint("BOTTOMLEFT", 6, 4)
             nextButton:SetPoint("BOTTOMRIGHT", busy and -88 or -6, 4)
         end
-        nextButton:SetShown(not empty)
+        if empty then
+            label, action = L("WF_CHOOSE_CRAFT", "Choose a craft"), function() GAM.UI.MainWindow.OpenWorkspace("strategies") end
+        end
         nextButton:SetText(label)
         nextButton:SetEnabled(action ~= nil)
         nextAction = action
@@ -622,7 +689,7 @@ function UI.Refresh()
         return
     end
     if not ok then
-        status:SetText(L("WF_PLAN_ERROR", "Craft Plan: %s", tostring(err)))
+        status:SetText(L("WF_PLAN_ERROR", "Queue: %s", tostring(err)))
         nextAction = nil
         nextButton:SetEnabled(false)
         if GAM.Log and GAM.Log.Error then GAM.Log.Error("Craft Plan render failed: %s", tostring(err)) end
@@ -726,7 +793,7 @@ function UI.Add(strat, patchTag)
     Report(ok, err)
     -- Adding intentionally keeps the selected tab. Report the result outside
     -- the queue as well, so a hidden tab cannot swallow success or failure.
-    print("|cffffd100[GAM]|r " .. Plan.message)
+    print("|cffffd100[GAF]|r " .. Plan.message)
     if GAM.Log and GAM.Log.Info then GAM.Log.Info("Craft Queue: %s", Plan.message) end
     if workspace then UI.Refresh() else UI.Show(strat, patchTag) end
     return ok, err

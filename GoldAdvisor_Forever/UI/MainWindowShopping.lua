@@ -21,7 +21,7 @@ function Shopping.Create(deps)
 local function BuildAuctionatorShoppingPayload(strat, patchTag)
     if not (Auctionator and Auctionator.API and Auctionator.API.v1 and
             type(Auctionator.API.v1.CreateShoppingList) == "function") then
-        print("|cffff8800[GAM]|r " .. GAM.L["MSG_AUCTIONATOR_NOT_FOUND"])
+        print("|cffff8800[GAF]|r " .. GAM.L["MSG_AUCTIONATOR_NOT_FOUND"])
         return nil
     end
     if not strat then return nil end
@@ -103,12 +103,12 @@ local function CreateAuctionatorShoppingList(strat, patchTag, quiet)
     if not payload then return nil end
 
     if #payload.searchStrings == 0 and not quiet then
-        print("|cffff8800[GAM]|r " .. GAM.L["MSG_AUCTIONATOR_NO_ITEMS"])
+        print("|cffff8800[GAF]|r " .. GAM.L["MSG_AUCTIONATOR_NO_ITEMS"])
     end
 
     Auctionator.API.v1.CreateShoppingList(payload.addonName, payload.listName, payload.searchStrings)
     if not quiet then
-        print(string.format("|cffff8800[GAM]|r " .. GAM.L["MSG_AUCTIONATOR_CREATED"], payload.listName, #payload.searchStrings))
+        print(string.format("|cffff8800[GAF]|r " .. GAM.L["MSG_AUCTIONATOR_CREATED"], payload.listName, #payload.searchStrings))
     end
     return payload
 end
@@ -126,7 +126,7 @@ local function DisableShoppingSync(silent)
         shoppingSyncFrame:UnregisterEvent("AUCTION_HOUSE_CLOSED")
     end
     if not silent then
-        print("|cffff8800[GAM]|r " .. GAM.L["MSG_SHOPPING_SYNC_STOPPED"])
+        print("|cffff8800[GAF]|r " .. GAM.L["MSG_SHOPPING_SYNC_STOPPED"])
     end
 end
 
@@ -168,7 +168,7 @@ local function EnsureShoppingSyncFrame()
         elseif event == "AUCTION_HOUSE_SHOW" then
             -- Say where the list is: Auctionator's tab, not GAM's Shopping tab.
             if shoppingSync.active and shoppingSync.listName then
-                print("|cffff8800[GAM]|r " .. string.format(GAM.L["MSG_AUCTIONATOR_AT_AH"]
+                print("|cffff8800[GAF]|r " .. string.format(GAM.L["MSG_AUCTIONATOR_AT_AH"]
                     or "Your Auctionator list '%s' is in Auctionator's Shopping tab.", shoppingSync.listName))
             end
         elseif event == "AUCTION_HOUSE_CLOSED" then
@@ -197,8 +197,8 @@ local function ToggleShoppingSync(strat, patchTag)
     shoppingSyncFrame:RegisterEvent("BAG_UPDATE_DELAYED")
     shoppingSyncFrame:RegisterEvent("AUCTION_HOUSE_SHOW")
     shoppingSyncFrame:RegisterEvent("AUCTION_HOUSE_CLOSED")
-    print("|cffff8800[GAM]|r " .. (GAM.L["MSG_AUCTIONATOR_SYNCING"]
-        or "GAM keeps this list updated as your bags change, until you leave the Auction House or click Auctionator List again."))
+    print("|cffff8800[GAF]|r " .. (GAM.L["MSG_AUCTIONATOR_SYNCING"]
+        or "GAF keeps this list updated as your bags change, until you leave the Auction House or click Auctionator List again."))
 end
 
     return {

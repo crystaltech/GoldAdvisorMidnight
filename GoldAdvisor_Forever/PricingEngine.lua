@@ -407,14 +407,22 @@ function Engine.Install(Pricing, deps)
         return formulaResult and formulaResult.expectedOutput or baseYield, formulaResult
     end
 
-    local function BuildV2SingleOutputMetrics(ctx, primaryOut, outputQtyRaw, outPrice, outMissingPrice, missingPrices)
-        local netRevenue = nil
+    -- Sale value of `quantity` units: the Auction House after its cut, or a vendor when
+    -- that pays more. Second value: the vendor's price each, when it is the better sale.
+    local function SaleValue(ctx, itemID, quantity, price)
+        local vendorPrice = GAM.VendorPrices.PaysMore(itemID, price, ctx.ahCut)
+        if vendorPrice then return math.floor(quantity * vendorPrice), vendorPrice end
+        return math.floor(quantity * price * (1 - ctx.ahCut)), nil
+    end
+
+    local function BuildV2SingleOutputMetrics(ctx, primaryOut, outputItemID, outputQtyRaw, outPrice, outMissingPrice, missingPrices)
+        local netRevenue, vendorPrice = nil, nil
         if outMissingPrice then
             missingPrices[#missingPrices + 1] = GetItemLabel(primaryOut) or "Output"
         elseif outPrice and outputQtyRaw > 0 then
-            netRevenue = math.floor(outputQtyRaw * outPrice * (1 - ctx.ahCut))
+            netRevenue, vendorPrice = SaleValue(ctx, outputItemID, outputQtyRaw, outPrice)
         end
-        return nil, netRevenue
+        return nil, netRevenue, vendorPrice
     end
 
     local function BuildV2MultiOutputMetrics(ctx, outputPreferredQuality, missingPrices)
@@ -431,7 +439,8 @@ function Engine.Install(Pricing, deps)
             if stale then
                 hasStale = true
             end
-            local netRevenue = price and math.floor(outputQtyRaw * price * (1 - ctx.ahCut)) or nil
+            local netRevenue, vendorPrice
+            if price then netRevenue, vendorPrice = SaleValue(ctx, outputItemID, outputQtyRaw, price) end
             if not price then
                 allHavePrices = false
                 missingPrices[#missingPrices + 1] = GetItemLabel(outputDef) or "Output"
@@ -445,6 +454,7 @@ function Engine.Install(Pricing, deps)
                 expectedQty = outputQty,
                 expectedQtyRaw = outputQtyRaw,
                 netRevenue = netRevenue,
+                vendorPrice = vendorPrice,
                 isStale = stale,
                 missingPrice = not price,
                 formula = formulaResult,
@@ -470,12 +480,12 @@ function Engine.Install(Pricing, deps)
             primaryOut, ctx.patchTag, outputPreferredQuality, priceQty, ctx.strat and ctx.strat.recipeID)
         local outMissingPrice = not outPrice
         local isMultiOutput = ctx.active.outputs and #ctx.active.outputs > 1
-        local outputs, netRevenue, extraStale
+        local outputs, netRevenue, extraStale, vendorPrice
 
         if isMultiOutput then
             outputs, netRevenue, extraStale = BuildV2MultiOutputMetrics(ctx, outputPreferredQuality, missingPrices)
         else
-            outputs, netRevenue = BuildV2SingleOutputMetrics(ctx, primaryOut, outputQtyRaw, outPrice, outMissingPrice, missingPrices)
+            outputs, netRevenue, vendorPrice = BuildV2SingleOutputMetrics(ctx, primaryOut, outputItemID, outputQtyRaw, outPrice, outMissingPrice, missingPrices)
             extraStale = false
         end
 
@@ -489,6 +499,7 @@ function Engine.Install(Pricing, deps)
                 expectedQty = outputQty,
                 expectedQtyRaw = outputQtyRaw,
                 netRevenue = (not isMultiOutput) and netRevenue or nil,
+                vendorPrice = vendorPrice,
                 isStale = outStale,
                 missingPrice = outMissingPrice,
                 formula = formulaResult,
@@ -883,6 +894,7 @@ function Engine.Install(Pricing, deps)
 
         AddMissingNames(economicData.missingPrices)
         AddMissingNames(displayReagentData and displayReagentData.missingPrices)
+        local materialsPriced = #missingPrices == 0
         AddMissingNames(outputData.missingPrices)
 
         local profit = nil
@@ -894,7 +906,8 @@ function Engine.Install(Pricing, deps)
                 roi = (profit / economicData.expectedConsumedCostFull) * 100
             end
         end
-        if economicData.expectedConsumedCostFull > 0 and outputData.outputQtyRaw > 0 and not outputData.isMultiOutput then
+        -- An unpriced material would make the break-even too low to sell at.
+        if materialsPriced and economicData.expectedConsumedCostFull > 0 and outputData.outputQtyRaw > 0 and not outputData.isMultiOutput then
             breakEven = economicData.expectedConsumedCostFull / (outputData.outputQtyRaw * (1 - ctx.ahCut))
         end
 

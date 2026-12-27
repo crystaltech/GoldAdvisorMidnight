@@ -15,7 +15,7 @@ local STARTING_ZONES = "All starting zones"
 
 GAM.GatheringData = {
     -- Skill lines of the gathering professions (SkillLine.db2).
-    skillLines = { Mining = 186, Herbalism = 182, Skinning = 393 },
+    skillLines = { Mining = 186, Herbalism = 182, Skinning = 393, Fishing = 356 },
     items = {
         -- Mining: ore and stone. Bars come from these by smelting (Mining recipes).
         [2770] = { "Mining", 1, { STARTING_ZONES, "Zephras Isle", "Mulgore", "The Barrens", "Dun Morogh",

@@ -177,22 +177,6 @@ function Facade.CalculateForCrafts(strategy, patchTag, crafts)
     return Run(request, { crafts = crafts })
 end
 
-function Facade.GetCurrentVIBreakdown(strategy, patchTag, canonicalResult)
-    local result = canonicalResult
-    local err = nil
-    if not result then
-        result, err = Facade.CalculateCurrent(strategy, patchTag)
-    end
-    if not result then
-        return nil, err
-    end
-    local Pricing = GAM.Pricing
-    if not Pricing or type(Pricing.GetVIBreakdownData) ~= "function" then
-        return nil, "vi-breakdown-unavailable"
-    end
-    return Pricing.GetVIBreakdownData(strategy, patchTag, result)
-end
-
 function Facade.GetCurrentCrushingAnalyzer(strategy, patchTag, canonicalResult)
     local result = canonicalResult
     local err = nil

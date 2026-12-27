@@ -12,7 +12,8 @@ Analysis.SLOW_EXPIRE_RATE = 0.30
 Analysis.GOOD_SELL_THROUGH = 0.80
 Analysis.MAX_SUGGESTIONS = 3
 
--- unitCost(itemID) -> copper per item the player paid (nil when unknown).
+-- unitCost(itemID, units) -> copper per item the player paid (nil when unknown):
+--   for the newest `units` made, or for all of them without units.
 -- stockOf(itemID) -> units still owned or listed.
 -- listedOf(itemID) -> units still on the Auction House; they have not sold or
 -- expired yet, so they do not count against sell-through.
@@ -26,7 +27,7 @@ function Analysis.ItemStats(events, unitCost, stockOf, listedOf, saleCost)
             local s = byItem[id]
             if not s then
                 s = { itemID = id, crafted = 0, posted = 0, sold = 0, expired = 0, cancelled = 0,
-                    revenue = 0, lost = 0 }
+                    vendored = 0, revenue = 0, vendorRevenue = 0, lost = 0 }
                 byItem[id] = s
                 order[#order + 1] = s
             end
@@ -37,8 +38,13 @@ function Analysis.ItemStats(events, unitCost, stockOf, listedOf, saleCost)
                     s.finalCrafted = (s.finalCrafted or 0) + event.qty
                 end
             elseif event.kind == "post" then s.posted = s.posted + event.qty
-            elseif event.kind == "sold" then
-                s.sold = s.sold + event.qty; s.revenue = s.revenue + (event.copper or 0)
+            elseif event.kind == "sold" or event.kind == "vendored" then
+                -- Vendor sales count in profit only, never in Auction House results.
+                if event.kind == "sold" then
+                    s.sold = s.sold + event.qty; s.revenue = s.revenue + (event.copper or 0)
+                else
+                    s.vendored = s.vendored + event.qty; s.vendorRevenue = s.vendorRevenue + (event.copper or 0)
+                end
                 local matched = saleCost and saleCost(event)
                 if matched and matched.qty > 0 then
                     s.matchedSold = (s.matchedSold or 0) + matched.qty
@@ -50,10 +56,10 @@ function Analysis.ItemStats(events, unitCost, stockOf, listedOf, saleCost)
         end
     end
     -- Intermediates meant to be used up are not items for sale: keep them only
-    -- when they were posted or sold.
+    -- when they were posted or sold, also to a vendor.
     local kept = {}
     for _, s in ipairs(order) do
-        if (s.finalCrafted or 0) > 0 or s.posted > 0 or s.sold > 0 or s.crafted == 0 then kept[#kept + 1] = s end
+        if (s.finalCrafted or 0) > 0 or s.posted > 0 or s.sold > 0 or s.vendored > 0 or s.crafted == 0 then kept[#kept + 1] = s end
     end
     order = kept
     for _, s in ipairs(order) do
@@ -68,22 +74,29 @@ function Analysis.ItemStats(events, unitCost, stockOf, listedOf, saleCost)
         s.expireRate = s.resolved > 0 and math.min(1, s.expired / s.resolved) or nil
         -- Sold units cost what their own batch cost; the rest the item's cost.
         local matchedSold, matchedCost = s.matchedSold or 0, s.matchedCost or 0
-        local soldCost
-        if matchedSold >= s.sold then soldCost = matchedCost
-        elseif s.cost then soldCost = matchedCost + s.cost * (s.sold - matchedSold) end
+        local gone, soldCost = s.sold + s.vendored, nil
+        if matchedSold >= gone then soldCost = matchedCost
+        elseif s.cost then soldCost = matchedCost + s.cost * (gone - matchedSold) end
         if soldCost then
-            s.realized = math.floor(s.revenue - soldCost - s.lost)
-            local unit = s.sold > 0 and soldCost / s.sold or s.cost
+            s.realized = math.floor(s.revenue + s.vendorRevenue - soldCost - s.lost)
+            local unit = gone > 0 and soldCost / gone or s.cost
             s.margin = s.sold > 0 and unit and unit > 0 and (s.revenue / s.sold - unit) / unit or nil
         end
         if s.cost then
-            s.stockValue = s.stock * s.cost
-        elseif s.sold == 0 then
+            -- Sales use up the oldest batches first, so what is left is the newest.
+            s.stockValue = s.stock > 0 and s.stock * unitCost(s.itemID, s.stock) or 0
+        elseif gone == 0 then
             -- Nothing sold: only the lost deposits are certain.
             s.realized = -s.lost
         end
     end
     return order
+end
+
+-- Enough of the finished auctions ran out to post fewer at a time.
+function Analysis.OftenExpires(sold, expired)
+    local finished = sold + expired
+    return finished >= Analysis.MIN_POSTED and expired / finished >= Analysis.SLOW_EXPIRE_RATE
 end
 
 -- "stuck" | "few" | "loss" | "slow" | "more" | "keep"
@@ -92,8 +105,8 @@ function Analysis.Verdict(s, marginWarn)
     if (s.resolved or s.posted) < Analysis.MIN_POSTED then return "few" end
     -- Losing gold needs sales to judge: with none sold yet, the only loss is
     -- deposits and the items are still yours (expiries make it "slow").
-    if s.realized and s.realized < 0 and s.sold > 0 then return "loss" end
-    if (s.expireRate or 0) >= Analysis.SLOW_EXPIRE_RATE then return "slow" end
+    if s.realized and s.realized < 0 and s.sold + s.vendored > 0 then return "loss" end
+    if Analysis.OftenExpires(s.sold, s.expired) then return "slow" end
     if (s.sellThrough or 0) >= Analysis.GOOD_SELL_THROUGH and s.margin and s.margin >= (marginWarn or 0.2) then
         return "more"
     end
@@ -124,8 +137,10 @@ end
 
 function Analysis.Totals(events, stats)
     -- spent: purchases for Craft Queue plans; other: the rest (work orders,
-    -- other addons' shopping not for a queued plan).
-    local totals = { spent = 0, other = 0, sold = 0, lost = 0, realized = 0, stock = 0 }
+    -- other addons' shopping not for a queued plan). soldWithoutCost: items sold
+    -- whose cost is unknown, so realized leaves them out. vendored: the part of
+    -- sold that vendors paid.
+    local totals = { spent = 0, other = 0, sold = 0, vendored = 0, lost = 0, realized = 0, stock = 0, soldWithoutCost = 0 }
     for _, event in ipairs(events or {}) do
         if event.kind == "buy" then
             if event.plans and next(event.plans) then totals.spent = totals.spent + (event.copper or 0)
@@ -133,15 +148,34 @@ function Analysis.Totals(events, stats)
         end
     end
     for _, s in ipairs(stats or {}) do
-        totals.sold = totals.sold + s.revenue
+        totals.sold = totals.sold + s.revenue + s.vendorRevenue
+        totals.vendored = totals.vendored + s.vendorRevenue
         totals.lost = totals.lost + s.lost
-        totals.realized = totals.realized + (s.realized or 0)
+        if s.realized then totals.realized = totals.realized + s.realized
+        elseif s.sold + s.vendored > 0 then totals.soldWithoutCost = totals.soldWithoutCost + 1 end
         totals.stock = totals.stock + (s.stockValue or 0)
     end
     return totals
 end
 
 -- ===== Batches: one queue plan from purchase to sale =====
+
+-- When each queue plan was first crafted: { [planID] = time }.
+function Analysis.FirstCrafts(events)
+    local first = {}
+    for _, event in ipairs(events or {}) do
+        if event.kind == "craft" and event.planID ~= nil then
+            local t = first[event.planID]
+            if not t or (event.t or 0) < t then first[event.planID] = event.t or 0 end
+        end
+    end
+    return first
+end
+
+-- What a batch's age is judged by: sales use up the oldest first.
+function Analysis.BatchStart(record, firstCrafts)
+    return firstCrafts[record.id] or record.createdAt or record.archivedAt or 0
+end
 
 -- batches: plan records (Plan.BatchRecord / archived): id, name, createdAt,
 --   completed, finalOutputs = {[itemID]=qty}, breakEven = {[itemID]=copper},
@@ -153,26 +187,21 @@ end
 -- materialCost(record) -> copper for the materials the batch really used
 --   (record.consumed, priced at what was paid), or nil.
 -- Returns one result per batch that made something:
---   { record, start, made, sold, revenue, paid, cost, costSource, realized, left }
+--   { record, start, made, sold, vendored, revenue, paid, cost, costSource, realized, left }
+-- sold and revenue include the units sold to a vendor (vendored).
 -- cost is what the batch's items cost you: the materials it used when those
 -- were counted ("used"), otherwise its break-even materials less what
 -- recorded purchases saved against the market ("estimate"; nil when unknown).
 function Analysis.Batches(batches, events, purchases, unitPrice, defaultCut, materialCost)
     defaultCut = defaultCut or 0.05
-    local firstCraft = {}
-    for _, event in ipairs(events or {}) do
-        if event.kind == "craft" and event.planID ~= nil then
-            local t = firstCraft[event.planID]
-            if not t or (event.t or 0) < t then firstCraft[event.planID] = event.t or 0 end
-        end
-    end
+    local firstCrafts = Analysis.FirstCrafts(events)
     local results, slots, saleCosts = {}, {}, {}
     for _, record in ipairs(batches or {}) do
         local made = 0
         for _, qty in pairs(record.finalOutputs or {}) do made = made + qty end
         if made > 0 then
-            local r = { record = record, start = firstCraft[record.id] or record.createdAt or record.archivedAt or 0,
-                made = made, sold = 0, revenue = 0, paid = 0 }
+            local r = { record = record, start = Analysis.BatchStart(record, firstCrafts),
+                made = made, sold = 0, vendored = 0, revenue = 0, paid = 0 }
             -- Material cost: break-even value, less the savings on recorded purchases.
             local materialValue, known = 0, true
             for itemID, qty in pairs(record.finalOutputs) do
@@ -213,7 +242,7 @@ function Analysis.Batches(batches, events, purchases, unitPrice, defaultCut, mat
     -- Sales go to the oldest batch that had made the item before the sale.
     local sales = {}
     for _, event in ipairs(events or {}) do
-        if event.kind == "sold" and slots[event.itemID] then sales[#sales + 1] = event end
+        if (event.kind == "sold" or event.kind == "vendored") and slots[event.itemID] then sales[#sales + 1] = event end
     end
     table.sort(sales, function(a, b) return (a.t or 0) < (b.t or 0) end)
     for _, sale in ipairs(sales) do
@@ -224,6 +253,7 @@ function Analysis.Batches(batches, events, purchases, unitPrice, defaultCut, mat
                 local take = math.min(slot.left, remaining)
                 slot.left, remaining = slot.left - take, remaining - take
                 slot.result.sold = slot.result.sold + take
+                if sale.kind == "vendored" then slot.result.vendored = slot.result.vendored + take end
                 slot.result.revenue = slot.result.revenue + (sale.copper or 0) * take / sale.qty
                 -- What these units cost: their batch's cost per item made.
                 if slot.result.cost then

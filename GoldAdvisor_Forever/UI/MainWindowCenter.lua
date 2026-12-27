@@ -110,8 +110,11 @@ function CenterUI.MakeRowFrame(args, parent, idx)
 
     row.missingPriceList = {}
 
+    row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     row:SetScript("OnClick", function(self, btn)
-        if btn ~= "LeftButton" or not self.stratID then return end
+        if not self.stratID then return end
+        if btn == "RightButton" then GAM.UI.TodayWindow.OpenKeep(getStratByID(self.stratID)) end
+        if btn ~= "LeftButton" then return end
         if isClickInFavoriteGutter(self) then
             toggleFavorite(self.stratID)
             rebuildList()
@@ -170,6 +173,8 @@ function CenterUI.MakeRowFrame(args, parent, idx)
                 GameTooltip:AddLine("  " .. name, 1, 0.8, 0.3)
             end
         end
+        local keepHint = GAM.UI.TodayWindow.KeepHint(strat)
+        if keepHint then GameTooltip:AddLine(keepHint, 0.75, 0.75, 0.75, true) end
         GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function()
@@ -355,8 +360,6 @@ function CenterUI.Build(args)
     local getSortAsc = args.getSortAsc or function() return true end
     local setSortAsc = args.setSortAsc or Noop
     local makeRowArgs = args.makeRowArgs or {}
-    local dismissOnboarding = args.dismissOnboarding or Noop
-    local doScan = args.doScan or Noop
 
     local bestStratCardShell, bestStratCard
     if layoutMode == "comfortable" then
@@ -464,9 +467,9 @@ function CenterUI.Build(args)
             if getSortKey() == self.sortKeyV2 then
                 setSortAsc(not getSortAsc())
             else
-                setSortKey(self.sortKeyV2)
                 setSortAsc(true)
             end
+            setSortKey(self.sortKeyV2)
             rebuildList()
             refreshRows()
         end)
@@ -528,48 +531,6 @@ function CenterUI.Build(args)
         refreshRows()
     end)
 
-    local onboardingOverlay = CreateFrame("Frame", nil, listPanel, "BackdropTemplate")
-    onboardingOverlay:SetAllPoints(listPanel)
-    onboardingOverlay:SetFrameLevel(listPanel:GetFrameLevel() + 20)
-    onboardingOverlay:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", tile = true, tileSize = 8 })
-    onboardingOverlay:SetBackdropColor(0, 0, 0, 0.85)
-    onboardingOverlay:EnableMouse(true)
-    onboardingOverlay:Hide()
-
-    local owTitle = onboardingOverlay:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    owTitle:SetPoint("TOP", onboardingOverlay, "TOP", 0, -40)
-    owTitle:SetText((L and L["V2_ONBOARD_TITLE"]) or "Welcome to Gold Advisor Midnight")
-    owTitle:SetTextColor(gold[1], gold[2], gold[3])
-
-    local prevAnchor = owTitle
-    for _, stepText in ipairs({
-        (L and L["V2_ONBOARD_STEP_1"]) or "1. Open the Auction House.",
-        (L and L["V2_ONBOARD_STEP_2"]) or "2. Click Scan Auction House to fetch prices.",
-        (L and L["V2_ONBOARD_STEP_3"]) or "3. Browse strategies sorted by ROI or profit.",
-    }) do
-        local fs = onboardingOverlay:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        fs:SetPoint("TOP", prevAnchor, "BOTTOM", 0, -14)
-        fs:SetWidth(300)
-        fs:SetJustifyH("CENTER")
-        fs:SetText(stepText)
-        prevAnchor = fs
-    end
-
-    local owBtnGotIt = CreateFrame("Button", nil, onboardingOverlay, "UIPanelButtonTemplate")
-    owBtnGotIt:SetSize(100, 26)
-    owBtnGotIt:SetPoint("BOTTOM", onboardingOverlay, "BOTTOM", -60, 30)
-    owBtnGotIt:SetText((L and L["BTN_GOT_IT"]) or "Got It")
-    owBtnGotIt:SetScript("OnClick", dismissOnboarding)
-
-    local owBtnScan = CreateFrame("Button", nil, onboardingOverlay, "UIPanelButtonTemplate")
-    owBtnScan:SetSize(140, 26)
-    owBtnScan:SetPoint("BOTTOM", onboardingOverlay, "BOTTOM", 50, 30)
-    owBtnScan:SetText(L["BTN_SCAN_ALL"])
-    owBtnScan:SetScript("OnClick", function()
-        dismissOnboarding()
-        doScan()
-    end)
-
     return {
         bestStratCardShell = bestStratCardShell,
         bestStratCard = bestStratCard,
@@ -578,6 +539,5 @@ function CenterUI.Build(args)
         listSectionTitle = listSectionTitle,
         rowFrames = rowFrames,
         scrollBar = scrollBar,
-        onboardingOverlay = onboardingOverlay,
     }
 end

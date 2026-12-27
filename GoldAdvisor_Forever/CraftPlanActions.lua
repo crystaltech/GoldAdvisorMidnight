@@ -258,6 +258,14 @@ function Plan.OutputBreakEven(plan, key, visiting)
     return total / yield / (1 - cut)
 end
 
+-- Whether something the queue made, and does not need, is still in your bags or banks.
+function Plan.HasUnsoldOutputs(projection)
+    for _, output in ipairs(Plan.OutputSummary(projection)) do
+        if output.produced > 0 and output.free > 0 then return true end
+    end
+    return false
+end
+
 function Plan.OutputSummary(projection)
     local rows, byID = {}, {}
     for _, plan in ipairs(Plan.GetData().plans) do

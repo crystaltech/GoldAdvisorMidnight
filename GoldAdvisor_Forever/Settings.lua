@@ -46,7 +46,7 @@ local function RegisterSettingsCategory()
 
     if not categoryPanel then
         categoryPanel = CreateFrame("Frame", GAM.RuntimeName("GAMSettingsCategoryPanel"), UIParent)
-        categoryPanel.name = GAM.L["SETTINGS_NAME"] or "Gold Advisor Midnight"
+        categoryPanel.name = GAM.L["SETTINGS_NAME"] or "Gold Advisor Forever"
         categoryPanel:Hide()
 
         local title = categoryPanel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
@@ -116,9 +116,9 @@ end
 -- Apply a scale factor to all main addon frames
 local function ApplyScaleToFrames(scale)
     local targets = {
-        "GoldAdvisorMidnightMainWindow", "GoldAdvisorMidnightStrategyDetail",
+        "GoldAdvisorMidnightMainWindow",
         "GoldAdvisorMidnightDebugLog", "GAMQuickBuyWindow", "GAMCooldownTrackerWindow",
-        "GAMVIBreakdownWindow", "GAMCrushingAnalyzer", "GAMARPExportPopup",
+        "GAMCrushingAnalyzer", "GAMARPExportPopup",
     }
     -- Iterate names: a table of frame values contains holes for unopened
     -- windows, and ipairs stops at the first hole.
@@ -272,6 +272,12 @@ local function BuildPanel()
 
     local cbMinimap = MakeCheckbox(content, L["OPT_MINIMAP"])
     cbMinimap:SetChecked(not opts.minimapHidden)
+
+    local cbItemTooltips = MakeCheckbox(content, L["OPT_ITEM_TOOLTIPS"], L["OPT_ITEM_TOOLTIPS_TIP"])
+    cbItemTooltips:SetChecked(opts.itemTooltips == true)
+
+    local cbFadeMoving = MakeCheckbox(content, L["OPT_FADE_MOVING"], L["OPT_FADE_MOVING_TIP"])
+    cbFadeMoving:SetChecked(opts.fadeWhileMoving == true)
 
     local slScale, slScaleVal = MakeSlider(content, L["OPT_UI_SCALE"], L["OPT_UI_SCALE_TIP"],
         GAM.C.MIN_UI_SCALE, GAM.C.MAX_UI_SCALE, 0.05)
@@ -482,7 +488,7 @@ local function BuildPanel()
     AddText(content, "Material costs use the Auction House listings for the exact quantity each "
         .. "strategy needs. Unusually cheap bait listings are ignored, and units the market does "
         .. "not list are priced at the highest listed price, so estimates err toward higher costs. "
-        .. "Crafted items are valued at the lowest listing.")
+        .. "Crafted items are valued at the lowest listing, but at no more than 1.25 times their usual price.")
 
     -- Shopping budget check: share of gold kept unspent.
     local function ClampReserve(value)
@@ -504,20 +510,24 @@ local function BuildPanel()
     ebGoldReserve:SetScript("OnEnterPressed", NormalizeGoldReserve)
     ebGoldReserve:SetScript("OnEditFocusLost", NormalizeGoldReserve)
     AddRow(content, "Gold reserve (%)", ebGoldReserve, string.format(
-        "Shopping warns when the queue's materials would leave less than this share of your gold, and suggests craft counts that fit (%d-%d%%).",
+        "Suggested crafts keep this share of your gold. Shopping warns when the queue's materials would leave less than this share of your gold, and suggests craft counts that fit (%d-%d%%).",
         GAM.C.MIN_GOLD_RESERVE_PCT, GAM.C.MAX_GOLD_RESERVE_PCT), 90)
 
     -- BoE gear: off by default. It sells one item at a time and is posted by hand.
     local boeCount = GAM.CommodityManifest and GAM.CommodityManifest.boeStrategyCount or 0
     local cbIncludeBoE = MakeCheckbox(content, L["OPT_INCLUDE_BOE"] or "Include BoE gear",
         string.format(L["OPT_INCLUDE_BOE_TIP"]
-            or "Adds %d BoE gear recipes to the strategy list. Gear sells one at a time, so scan before crafting and post it yourself; the Posting tab handles stackable items only.",
+            or "Adds %d BoE gear recipes to the strategy list. Gear sells one at a time, so scan before crafting; the Posting tab posts one piece per press.",
             boeCount))
     cbIncludeBoE:SetChecked(opts.includeBoE == true)
 
     -- On by default; the scan menu in the main window has the same tick.
     local cbSkipUnlearned = MakeCheckbox(content, L["OPT_SKIP_UNLEARNED"], L["OPT_SKIP_UNLEARNED_TIP"])
     cbSkipUnlearned:SetChecked(opts.scanSkipUncraftable ~= false)
+
+    -- The same choice as "Intermediates" above a wide window's strategy list.
+    local cbCraftIntermediates = MakeCheckbox(content, L["OPT_CRAFT_INTERMEDIATES"], L["TT_VI_BODY"])
+    cbCraftIntermediates:SetChecked(GAM.IsVerticalIntegrationEnabled(opts))
 
     -- Manual material prices: off by default, session-only unless saved.
     MakeSectionHeader(content, L["SETTINGS_SECTION_MANUAL_PRICES"])
@@ -566,8 +576,8 @@ local function BuildPanel()
         Show()
         return btn, state
     end
-    local durationBtn, durationState = CycleButton(180, { 12, 24, 48 },
-        { [12] = L["OPT_POST_12H"], [24] = L["OPT_POST_24H"], [48] = L["OPT_POST_48H"] }, postOpts.duration)
+    local durationBtn, durationState = CycleButton(180, GAM.PostingModel.DURATION_HOURS,
+        { [2] = L["OPT_POST_2H"], [8] = L["OPT_POST_8H"], [24] = L["OPT_POST_24H"] }, postOpts.duration)
     AddRow(content, L["OPT_POST_DURATION"], durationBtn, L["OPT_POST_DURATION_TIP"], 180)
     local startQtyBtn, startQtyState = CycleButton(220, { "rec", "all" },
         { rec = L["OPT_POST_QTY_REC"], all = L["OPT_POST_QTY_ALL"] }, postOpts.startQty)
@@ -636,14 +646,14 @@ local function BuildPanel()
     btnReload:SetScript("OnClick", function()
         GAM.Importer.Init()
         GAM.Log.Info("Data reloaded.")
-        print("|cffff8800[GAM]|r " .. L["MSG_DATA_RELOADED"])
+        print("|cffff8800[GAF]|r " .. L["MSG_DATA_RELOADED"])
     end)
 
     local btnClear = MakeButton(content, L["BTN_CLEAR_CACHE"], 120)
     btnClear:SetScript("OnClick", function()
         ClearPriceCache()
         GAM.Log.Info("Price cache cleared.")
-        print("|cffff8800[GAM]|r " .. L["MSG_CACHE_CLEARED"])
+        print("|cffff8800[GAF]|r " .. L["MSG_CACHE_CLEARED"])
     end)
 
     local btnLog = MakeButton(content, L["BTN_OPEN_LOG"], 100)
@@ -669,6 +679,7 @@ local function BuildPanel()
     for _, def in ipairs({
         { "Eloncs", "The game economy spreadsheet that powers every strategy in this addon." },
         { "Brrerker", "Creator of arp_tracker, an invaluable reference for Auction House scanning patterns." },
+        { "WoW-Professions", "Their WoW: Forever guides (wow-professions.com/forever) tell the leveling plan who teaches and sells recipes, from what skill, where to farm cloth and leather and catch fish, how much Merchant's Favor each Waylaid Crate gives and recipes cost, and who drops the camp blueprints." },
     }) do
         local name = NewText(about, def[1], "GameFontNormalLarge")
         local description = NewText(about, def[2], "GameFontHighlight")
@@ -740,6 +751,8 @@ local function BuildPanel()
         currentOpts.scanDelay = slScanDelay:GetValue()
         currentOpts.debugVerbosity = slVerbosity:GetValue()
         currentOpts.minimapHidden = not cbMinimap:GetChecked()
+        currentOpts.itemTooltips = cbItemTooltips:GetChecked() and true or false
+        currentOpts.fadeWhileMoving = cbFadeMoving:GetChecked() and true or false
         currentOpts.rememberAHWindowState = cbRememberAHState:GetChecked()
         currentOpts.uiScale = slScale:GetValue()
         if GAM.Market then
@@ -760,6 +773,10 @@ local function BuildPanel()
             GAM.Importer.Init()
         end
         currentOpts.scanSkipUncraftable = cbSkipUnlearned:GetChecked() and true or false
+        local craftIntermediates = cbCraftIntermediates:GetChecked() and true or false
+        if craftIntermediates ~= GAM.IsVerticalIntegrationEnabled(currentOpts) then
+            GAM.SetVerticalIntegration(currentOpts, craftIntermediates)
+        end
         local manualEnabled = cbManualPrices:GetChecked() and true or false
         if manualEnabled ~= (currentOpts.manualPricesEnabled == true) then
             currentOpts.manualPricesEnabled = manualEnabled
@@ -807,11 +824,6 @@ local function BuildPanel()
         if GAM.UI and GAM.UI.CraftPlanWindow and GAM.UI.CraftPlanWindow.Refresh then
             GAM.UI.CraftPlanWindow.Refresh()
         end
-        if GAM.UI and GAM.UI.StrategyDetail and
-            GAM.UI.StrategyDetail.IsShown and GAM.UI.StrategyDetail.Refresh and
-            GAM.UI.StrategyDetail.IsShown() then
-            GAM.UI.StrategyDetail.Refresh()
-        end
 
         GAM.Log.Info("Settings saved.")
     end
@@ -822,11 +834,14 @@ local function BuildPanel()
         slScanDelay:SetValue(GetOptionValue(o, "scanDelay", GAM.C.DEFAULT_SCAN_DELAY))
         slVerbosity:SetValue(GetOptionValue(o, "debugVerbosity", GAM.C.DEFAULT_VERBOSITY))
         cbMinimap:SetChecked(not o.minimapHidden)
+        cbItemTooltips:SetChecked(o.itemTooltips == true)
+        cbFadeMoving:SetChecked(o.fadeWhileMoving == true)
         cbRememberAHState:SetChecked(o.rememberAHWindowState ~= false)
         slScale:SetValue(GetOptionValue(o, "uiScale", GAM.C.DEFAULT_UI_SCALE))
         ebGoldReserve:SetText(tostring(ClampReserve(o.goldReservePct)))
         cbIncludeBoE:SetChecked(o.includeBoE == true)
         cbSkipUnlearned:SetChecked(o.scanSkipUncraftable ~= false)
+        cbCraftIntermediates:SetChecked(GAM.IsVerticalIntegrationEnabled(o))
         cbManualPrices:SetChecked(o.manualPricesEnabled == true)
         cbKeepManualPrices:SetChecked(o.manualPricesKeep == true)
         SyncManualPriceControls()

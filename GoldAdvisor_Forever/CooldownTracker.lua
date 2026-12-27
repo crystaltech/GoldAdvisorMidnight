@@ -490,6 +490,8 @@ local function RefreshRecipe(row)
         row.lastStatus = "restricted"
         return
     end
+    -- The game had no answer: that is not a check, so what was known stays.
+    if learned == nil and not cooldown and not charges and cooldownErr ~= "unavailable" then return end
 
     if charges then
         row.currentCharges = SafeNumber(charges.currentCharges)
@@ -521,8 +523,6 @@ local function RefreshRecipe(row)
         row.lastStatus = "cooldown"
     elseif not cooldown and cooldownErr == "unavailable" then
         row.lastStatus = "unavailable"
-    elseif not cooldown and learned == nil then
-        row.lastStatus = "pending"
     end
 end
 
@@ -593,6 +593,8 @@ function Tracker.GetDisplayStatus(row, now)
     if row.lastStatus == "unlearned" then return "Not learned", "unlearned" end
     if row.lastStatus == "restricted" then return "Restricted", "restricted" end
     if row.lastStatus == "unavailable" then return "Unavailable", "unavailable" end
+    -- Versions up to 0.2.0-alpha saved an unanswered check this way.
+    if row.lastStatus == "pending" then return "Refresh on crafter", "pending" end
 
     local currentCharges = SafeNumber(row.currentCharges)
     local maxCharges = SafeNumber(row.maxCharges)

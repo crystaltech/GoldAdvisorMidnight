@@ -1,5 +1,6 @@
 -- GoldAdvisor_Forever/CraftHistory.lua
--- Per-character log of purchases, crafts, posts, sales, expiries and cancels.
+-- Per-character log of purchases, crafts, posts, sales, expiries, cancels and
+-- crafts sold to a vendor.
 -- It records what actually happened; estimates never read from it.
 -- Module: GAM.CraftHistory
 
@@ -7,7 +8,7 @@ local ADDON_NAME, GAM = ...
 local History = {}
 GAM.CraftHistory = History
 
-History.KINDS = { buy = true, craft = true, post = true, sold = true, expired = true, cancel = true }
+History.KINDS = { buy = true, craft = true, post = true, sold = true, expired = true, cancel = true, vendored = true }
 History.DEFAULT_DAYS = 180
 History.MAX_EVENTS = 5000
 
@@ -168,7 +169,7 @@ end
 
 -- copper is always a positive amount; the kind says which way it moved:
 -- buy = paid, post = deposit paid, sold = received after the AH cut,
--- expired/cancel = deposit lost, craft = none.
+-- vendored = received from the vendor, expired/cancel = deposit lost, craft = none.
 function History.Record(kind, fields)
     if not History.KINDS[kind] or type(fields) ~= "table" then return nil end
     local itemID, qty = tonumber(fields.itemID), math.floor(tonumber(fields.qty) or 0)
@@ -182,6 +183,8 @@ function History.Record(kind, fields)
         source = fields.source, planID = fields.planID,
         othersAtPrice = tonumber(fields.othersAtPrice), postedLocal = tonumber(fields.postedLocal),
         auctionID = fields.auctionID,
+        -- Gear with a random suffix: which one, and the full name its sale mail will have.
+        itemSuffix = fields.itemSuffix, name = fields.name,
     }
     if type(fields.plans) == "table" and next(fields.plans) then
         event.plans = {}
@@ -199,8 +202,8 @@ function History.Record(kind, fields)
         return last, { qty = event.qty, copper = 0 }
     end
     -- Sales and expiries of one item within 5 minutes are one line (a mass
-    -- crafter's sales arrive as many small mails).
-    if (kind == "sold" or kind == "expired") and last and last.kind == kind and last.itemID == event.itemID
+    -- crafter's sales arrive as many small mails, or go to a vendor by the stack).
+    if (kind == "sold" or kind == "expired" or kind == "vendored") and last and last.kind == kind and last.itemID == event.itemID
             and last.source == event.source and math.abs(event.t - (last.t or 0)) <= History.MERGE_SECONDS then
         last.qty, last.copper = last.qty + event.qty, last.copper + event.copper
         return last, { qty = event.qty, copper = event.copper }
@@ -275,11 +278,13 @@ function History.RecordPurchase(itemID, qty, copper, source, needs)
         source = source, plans = History.Allocate(math.floor(tonumber(qty) or 0), needs) })
 end
 
+-- filter: kind, itemID, since, and character (another character's GUID).
 function History.Events(filter)
+    filter = filter or {}
     local store = Store()
+    if store and filter.character then store = GAM.db.craftHistory.characters[filter.character] end
     local out = {}
     if not store then return out end
-    filter = filter or {}
     local since = filter.since or 0
     for _, event in ipairs(store.events) do
         if (event.t or 0) >= since and (not filter.kind or event.kind == filter.kind)

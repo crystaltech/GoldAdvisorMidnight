@@ -18,7 +18,7 @@ GAM.CommodityManifest = {
     ["Mining"] = 17,
     ["Tailoring"] = 10,
   },
-  source = { wago = { build = "1.60.1.71427", product = "wowf" } },
+  source = { wago = { build = "1.60.1.71619", product = "wowf" } },
   itemIDs = {
     [118] = true,
     [159] = true,

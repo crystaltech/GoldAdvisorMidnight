@@ -15,14 +15,14 @@ local Posting = {}
 GAM.Posting = Posting
 local Model = assert(GAM.PostingModel, "PostingModel must load before Posting")
 
-local DURATION_ENUM = { [12] = 1, [24] = 2, [48] = 3 }
 local REFRESH_TIMEOUT = 60
 local STALE_SECONDS = 120   -- your auctions are re-checked when their scan is older
 local RECHECK_FRESH_SECONDS = 120   -- Recheck skips prices scanned this recently
+local BASELINE_SECONDS = 600   -- a scan this soon after a post still shows who was at its price before it
 local READ_RETRIES = 5      -- an incomplete auction list is read again this many times
 local READ_RETRY_SECONDS = 1
 local session = {
-    edits = {},          -- [itemID] = { price, qty, on }
+    edits = {},          -- [row.key] = { price, qty, on, postedLeft, replaces }
     cancelEdits = {},    -- [auctionID] = on
     refreshing = {},     -- [itemID] = GetTime() the refresh was queued
     changedAt = {},      -- [itemID] = time() of the last post or cancel seen this session
@@ -90,22 +90,41 @@ local function InMail(itemID)
     return GAM.Stock and GAM.Stock.InMail(itemID) or 0
 end
 
-local function BagCount(itemID)
+-- Every one carried; for gear this includes soulbound and worn pieces.
+local function CarriedCount(itemID)
     return C_Item and C_Item.GetItemCount and C_Item.GetItemCount(itemID, false, false, false) or 0
+end
+
+-- What can be posted from the bags; suffix: only that version of a piece of gear.
+local function BagCount(itemID, suffix)
+    if GAM.CommodityCatalog.IsGear(itemID) then return #GAM.Gear.InBags(itemID, suffix) end
+    return CarriedCount(itemID)
 end
 
 -- Last known listing for the item: this session's scan when available (no
 -- tiers when it found nothing listed), otherwise the saved lowest price with
--- an unknown quantity.
-function Posting.Listing(itemID)
+-- an unknown quantity. itemLevel, itemSuffix: gear only, see Gear.SameVersion. The saved
+-- price is the cheapest version's, so it says nothing about one with a suffix.
+function Posting.Listing(itemID, itemLevel, itemSuffix)
+    local suffixed = (itemSuffix or 0) ~= 0   -- tiers.bySuffix: compared with that suffix only
     local snapshot = GAM.AHScan and GAM.AHScan.GetRawScanSnapshot and GAM.AHScan.GetRawScanSnapshot(itemID)
-    if snapshot and snapshot.source == "commodity" then
-        return Model.Tiers(snapshot.prices), snapshot.ts, snapshot.prices
+    if snapshot then
+        -- Listings that do not tell their suffix are all compared, as for other gear.
+        if suffixed and #snapshot.prices > 0 and not GAM.AuctionHouseResults.HasSuffixes(snapshot.prices) then
+            suffixed, itemSuffix = false, nil
+        end
+        local prices = GAM.Gear.SameVersion(snapshot.prices, itemLevel, itemSuffix)
+        local tiers = Model.Tiers(prices, not suffixed and GAM.PriceHistory.Usual(itemID, GAM.PriceHistory.BAIT_MIN_DAYS) or nil)
+        tiers.bySuffix = suffixed
+        -- A scan that stopped early may have missed this suffix: not known, not "nobody".
+        if suffixed and not tiers[1] and not snapshot.full then return {}, nil, nil end
+        return tiers, snapshot.ts, prices
     end
+    if suffixed then return {}, nil, nil end
     local cache = GAM.GetRealmCache and GAM:GetRealmCache()
     local saved = cache and cache[itemID]
     if saved and tonumber(saved.minPrice) then
-        return { { price = tonumber(saved.minPrice), qty = 0, unknown = true } }, saved.ts, nil
+        return { { price = tonumber(saved.minPrice), qty = 0, unknown = true }, bait = saved.bait }, saved.ts, nil
     end
     return {}, nil, nil
 end
@@ -139,36 +158,50 @@ local function MarketPrice(itemID)
 end
 Posting.MarketPrice = MarketPrice
 
+-- Every queue plan, current and finished, the last crafted first.
+local function NewestBatches(history, plan)
+    local analysis, batches = GAM.CraftHistoryAnalysis, {}
+    local firstCrafts = analysis.FirstCrafts(history.Events())
+    for _, saved in ipairs(plan.GetData().plans) do
+        batches[#batches + 1] = { id = saved.id, outputs = saved.outputs, start = analysis.BatchStart(saved, firstCrafts),
+            consumed = plan.UsedMaterials and plan.UsedMaterials(saved) }
+    end
+    for _, record in ipairs(history.ArchivedPlans and history.ArchivedPlans() or {}) do
+        batches[#batches + 1] = { id = record.id, outputs = record.finalOutputs, consumed = record.consumed,
+            start = analysis.BatchStart(record, firstCrafts) }
+    end
+    table.sort(batches, function(a, b) return a.start > b.start end)
+    return batches
+end
+
 -- What the player actually paid per item, for final outputs of queue plans.
 -- Plans whose batches counted the materials they used cost those materials
 -- at the price paid; older plans use the market-valued break-even minus the
--- savings on recorded purchases. Returns cost per item, and the share of it
--- backed by recorded purchase prices (0-1).
-function Posting.YourCost(itemID, breakEven, opts, memo)
+-- savings on recorded purchases. units: only the newest that many made, which is
+-- what is left when that many are unsold (sales use up the oldest batches first);
+-- all of them when nil. A batch whose cost is unknown is left out, so the others stand
+-- for it. Returns cost per item, and the share of it backed by recorded purchase
+-- prices (0-1).
+function Posting.YourCost(itemID, breakEven, opts, memo, units)
     local history, plan = GAM.CraftHistory, GAM.CraftPlan
     if not (history and plan) then return nil end
     memo = memo or {}
     memo.purchases = memo.purchases or {}
-    local sources = {}
-    for _, saved in ipairs(plan.GetData().plans) do
-        sources[#sources + 1] = { id = saved.id, outputs = saved.outputs,
-            consumed = plan.UsedMaterials and plan.UsedMaterials(saved) }
-    end
-    for _, record in ipairs(history.ArchivedPlans and history.ArchivedPlans() or {}) do
-        sources[#sources + 1] = { id = record.id, outputs = record.finalOutputs, consumed = record.consumed }
-    end
+    memo.batches = memo.batches or NewestBatches(history, plan)
     local produced, costSum, backed = 0, 0, 0
-    for _, source in ipairs(sources) do
+    for _, source in ipairs(memo.batches) do
         local made = source.outputs and source.outputs[itemID] or 0
-        if made > 0 then
+        -- How many of this batch are among the newest `units`.
+        local counted = math.min(made, (units or math.huge) - produced)
+        if counted > 0 then
             local total = 0
             for _, qty in pairs(source.outputs) do total = total + qty end
             local used, share = nil, 0
             if source.consumed then used, share = history.MaterialCost(source.consumed, source.id, MarketPrice) end
             if used then
                 -- Split the batch's material cost over everything it made.
-                local cost = used * made / total
-                produced, costSum, backed = produced + made, costSum + cost, backed + cost * share
+                local cost = used * counted / total
+                produced, costSum, backed = produced + counted, costSum + cost, backed + cost * share
             elseif breakEven then
                 local purchases = memo.purchases[source.id]
                 if not purchases then purchases = history.PlanPurchases(source.id); memo.purchases[source.id] = purchases end
@@ -179,8 +212,8 @@ function Posting.YourCost(itemID, breakEven, opts, memo)
                 end
                 if market > 0 then
                     local materialValue = breakEven * (1 - opts.ahCut) * made
-                    local cost = math.max(0, materialValue - (market - paid))
-                    produced, costSum = produced + made, costSum + cost
+                    local cost = math.max(0, materialValue - (market - paid)) * counted / made
+                    produced, costSum = produced + counted, costSum + cost
                     backed = backed + cost * math.min(1, market / materialValue)
                 end
             end
@@ -356,7 +389,9 @@ end
 -- logged at the Auction House when that changes (the tab redraws often).
 local ROW_REASONS = {
     { "below", "below break-even" }, { "lowMargin", "low margin" }, { "unreliable", "unreliable lowest price" },
+    { "bait", "likely bait at the lowest price" },
     { "streak", "keeps expiring" }, { "covered", "already listed enough" }, { "thin", "small top price tier" },
+    { "versionUnpriced", "no price for this suffix" }, { "versionHigh", "suffix listed far above the others" },
     { "noCompetition", "no other sellers" }, { "noPrice", "no price" },
 }
 local loggedRows = {}
@@ -375,10 +410,16 @@ local function LogRow(row)
         row.fromPaid and ", break-even from price paid" or "")
     -- Logged when the outcome changes, not every price move.
     local key = string.format("%s|%s|%s", row.status or "?", row.on and "on" or "off", table.concat(reasons, ","))
-    if loggedRows[row.itemID] ~= key then
-        loggedRows[row.itemID] = key
+    if loggedRows[row.key] ~= key then
+        loggedRows[row.key] = key
         Log.Verbose("Posting: row %s", text)
     end
+end
+
+-- A price check of the item is queued or running.
+function Posting.IsRefreshing(itemID)
+    local queued = session.refreshing[itemID]
+    return queued ~= nil and Now() - queued < REFRESH_TIMEOUT
 end
 
 function Posting.Rows()
@@ -386,7 +427,7 @@ function Posting.Rows()
     if not (plan and plan.Project and plan.OutputSummary) then return {} end
     local ok, projection = pcall(plan.Project)
     if not ok then return {} end
-    local opts, now, rows = Posting.Options(), Now(), {}
+    local opts, rows = Posting.Options(), {}
     local summaries, fromQueue = plan.OutputSummary(projection), {}
     for _, summary in ipairs(summaries) do fromQueue[summary.itemID] = true end
     -- Items from finished plans that moved to History keep the plan's break-even.
@@ -433,17 +474,16 @@ function Posting.Rows()
         end
     end
     local byItem, memo = EventsByItem(), {}
-    for _, summary in ipairs(summaries) do
+    -- One row per item; gear with random suffixes has one per suffix carried (version).
+    -- What is in the bank or mail is shown on the item's first row. Expiries and what
+    -- sells per day are the whole item's: they only untick a suffix too many.
+    local function AddRow(summary, isGear, version, bags, bank, mail)
         local id = summary.itemID
-        local free = math.max(0, summary.free or 0)
-        local bags = math.min(BagCount(id), free)
-        local mail = InMail(id)
-        -- BoE gear is not a commodity: the player posts it by hand.
-        if (free > 0 or mail > 0) and not GAM.CommodityCatalog.IsGear(id) then
-            local tiers, ts, prices = Posting.Listing(id)
+        if bags > 0 or bank > 0 or mail > 0 then
+            local tiers, ts, prices = Posting.Listing(id, version.level, version.suffix)
             local rate = GAM.TSMSaleRate
             local row = Model.BuildRow({
-                itemID = id, bags = bags, bank = math.max(0, free - bags), mail = mail,
+                itemID = id, bags = bags, bank = bank, mail = mail,
                 breakEven = summary.breakEven and math.ceil(summary.breakEven) or nil,
                 market = GAM.Pricing and GAM.Pricing.GetUnitPrice and GAM.Pricing.GetUnitPrice(id, true),
                 tiers = tiers, soldPerDay = rate and rate.SoldPerDay and rate.SoldPerDay(id),
@@ -452,27 +492,38 @@ function Posting.Rows()
                 recentExpires = Model.RecentExpires(byItem[id], (GetServerTime and GetServerTime()) or (time and time()) or 0),
             }, opts)
             row.ts, row.prices, row.produced, row.other = ts, prices, summary.produced, summary.other
+            row.gear, row.itemSuffix, row.name = isGear, version.suffix, version.name
+            row.key = GAM.Gear.VersionKey(id, version.suffix)
             row.paid, row.fromPaid = summary.paid, summary.fromPaid
             -- The lowest listing is far above the item's normal price in a very
             -- thin market (a lone troll post): suggest the normal price, unticked.
             local normal, unreliable
-            if GAM.Pricing.UnreliableSale then normal, unreliable = GAM.Pricing.UnreliableSale(id) end
+            -- That normal price is the cheapest suffix's, so not for a suffix with its own.
+            if not (row.tiers.bySuffix and row.tiers[1]) then normal, unreliable = GAM.Pricing.UnreliableSale(id) end
             if unreliable then
                 row.unreliable, row.normal, row.on = true, normal, false
                 if normal then row.price = normal end
             end
+            -- A suffix nobody lists, or that was not looked up yet, has no price of its own,
+            -- and one or two listings far above the cheapest suffix may never sell.
+            if (version.suffix or 0) ~= 0 then
+                row.versionUnpriced = row.tiers[1] == nil
+                row.versionHigh = row.tiers.bySuffix and Model.VersionHigh(row.tiers, GAM.Gear.SuffixPrices(id)[1])
+                if row.versionUnpriced or row.versionHigh then row.on = false end
+            end
             -- Items not from the queue may be the player's own materials: start unticked.
             if row.other then row.on = false end
-            local queued = session.refreshing[id]
-            row.refreshing = queued and now - queued < REFRESH_TIMEOUT or false
-            if not row.other then row.cost, row.costShare = Posting.YourCost(id, row.breakEven, opts, memo) end
-            local edit = session.edits[id]
+            row.refreshing = Posting.IsRefreshing(id)
+            if not row.other then row.cost, row.costShare = Posting.YourCost(id, row.breakEven, opts, memo, GAM.Stock.Owned(id).total) end
+            local edit = session.edits[row.key]
             -- Unticked after posting: more in bags since then (returned or newly
             -- crafted items) means there is something new to post.
             if edit and edit.postedLeft and row.bags > edit.postedLeft then
-                session.edits[id], edit = nil, nil
+                session.edits[row.key], edit = nil, nil
             end
             if edit then
+                -- No more than was cancelled goes back up.
+                if edit.replaces then row.qty = math.min(row.qty, edit.replaces) end
                 if edit.price then row.price = edit.price end
                 if edit.qty then row.qty = math.max(1, math.min(edit.qty, row.bags)) end
                 if edit.on ~= nil then row.on = edit.on and row.bags > 0 end
@@ -484,12 +535,28 @@ function Posting.Rows()
             rows[#rows + 1] = row
         end
     end
+    for _, summary in ipairs(summaries) do
+        local id = summary.itemID
+        local free = math.max(0, summary.free or 0)
+        local bank, mail = math.max(0, free - CarriedCount(id)), InMail(id)
+        local isGear = GAM.CommodityCatalog.IsGear(id)
+        local versions = isGear and GAM.Gear.Versions(id) or {}
+        if #versions == 0 then
+            AddRow(summary, isGear, {}, isGear and 0 or math.min(BagCount(id), free), bank, mail)
+        end
+        for index, version in ipairs(versions) do
+            local bags = math.min(version.count, free)
+            free = free - bags
+            AddRow(summary, isGear, version, bags, index == 1 and bank or 0, index == 1 and mail or 0)
+        end
+    end
     return rows
 end
 
-function Posting.SetEdit(itemID, field, value)
-    session.edits[itemID] = session.edits[itemID] or {}
-    session.edits[itemID][field] = value
+-- key: a row's key.
+function Posting.SetEdit(key, field, value)
+    session.edits[key] = session.edits[key] or {}
+    session.edits[key][field] = value
     Changed()
 end
 
@@ -501,7 +568,8 @@ end
 function Posting.Deposit(itemID, qty, duration)
     local api = C_AuctionHouse
     if not (api and api.CalculateCommodityDeposit) or not qty or qty <= 0 then return nil end
-    local ok, value = pcall(api.CalculateCommodityDeposit, itemID, DURATION_ENUM[duration] or 1, qty)
+    if GAM.CommodityCatalog.IsGear(itemID) then return GAM.Gear.Deposit(itemID, qty, Model.DurationIndex(duration) or 1) end
+    local ok, value = pcall(api.CalculateCommodityDeposit, itemID, Model.DurationIndex(duration) or 1, qty)
     return ok and tonumber(value) or nil
 end
 
@@ -645,22 +713,34 @@ local function TrackedItems()
 end
 Posting.TrackedItems = TrackedItems
 
--- The latest post of this item at this price: its baseline of other sellers
+-- The latest post of this item (and suffix) at this price: its baseline of other sellers
 -- and when it was posted (local clock, same as scan timestamps).
-local function PostAt(itemID, price)
-    local events = EventsByItem()[itemID] or {}
+local function PostAt(itemID, itemSuffix, price)
+    local events, unsure = EventsByItem()[itemID] or {}, nil
     for index = #events, 1, -1 do
         local event = events[index]
-        if event.kind == "post" and event.unitPrice == price then return event end
+        if event.kind == "post" and event.unitPrice == price then
+            if (event.itemSuffix or 0) == (itemSuffix or 0) then return event end
+            if not unsure and GAM.Gear.SuffixFits(event.itemSuffix, itemSuffix) then unsure = event end
+        end
     end
+    return unsure
 end
 
 local function Evaluate(auction, opts)
-    local tiers, ts, prices = Posting.Listing(auction.itemID)
-    local post = PostAt(auction.itemID, auction.price)
+    local tiers, ts, prices = Posting.Listing(auction.itemID, auction.itemLevel, auction.itemSuffix)
+    local post = PostAt(auction.itemID, auction.itemSuffix, auction.price)
+    local postedLocal = post and post.postedLocal
     -- A scan older than the post cannot contain it: treat the price as unknown.
-    local stale = post and post.postedLocal and ts and ts < post.postedLocal
+    local stale = postedLocal and ts and ts < postedLocal
+    -- Posted before the item was scanned: the first scan tells who was there.
+    if postedLocal and not post.othersAtPrice and prices and not stale and ts - postedLocal <= BASELINE_SECONDS then
+        post.othersAtPrice = Model.OthersAtPrice(prices, auction.price)
+    end
     auction.lowest = not stale and tiers[1] and not tiers[1].unknown and tiers[1].price or nil
+    -- Bait at or below this auction's price is no reason to cancel it.
+    auction.bait = auction.lowest and tiers.bait and tiers.bait.price <= auction.price and tiers.bait or nil
+    if auction.bait then auction.lowest = auction.bait.nextPrice end
     -- A fresh scan with no other seller: you are the only one.
     auction.alone = not stale and prices ~= nil and tiers[1] == nil or false
     -- Blizzard's cancel cost, and whether the player can pay it.
@@ -681,7 +761,7 @@ local function Evaluate(auction, opts)
     auction.lastCancel, auction.cancelTimes = nil, {}
     local since = auction.now - 24 * 3600
     for _, event in ipairs(EventsByItem()[auction.itemID] or {}) do
-        if event.kind == "cancel" and (event.t or 0) >= since then
+        if event.kind == "cancel" and (event.t or 0) >= since and GAM.Gear.SuffixFits(event.itemSuffix, auction.itemSuffix) then
             auction.cancelTimes[#auction.cancelTimes + 1] = event.t or 0
             if not auction.lastCancel or (event.t or 0) > auction.lastCancel then auction.lastCancel = event.t end
         end
@@ -689,11 +769,18 @@ local function Evaluate(auction, opts)
     auction.state = Model.AuctionState(auction, opts)
 end
 
-local function LastPostDuration(itemID)
-    local events = EventsByItem()[itemID] or {}
+-- The deposit an auction loses when cancelled: what its own post paid, or for
+-- an auction with no recorded post, an estimate at the item's last post length.
+function Posting.AuctionDeposit(auctionID, itemID, qty)
+    local events, lastDuration = EventsByItem()[itemID] or {}, nil
     for index = #events, 1, -1 do
-        if events[index].kind == "post" then return events[index].duration end
+        local event = events[index]
+        if event.kind == "post" then
+            if event.auctionID == auctionID then return math.floor((event.copper or 0) * qty / event.qty) end
+            lastDuration = lastDuration or event.duration
+        end
     end
+    return Posting.Deposit(itemID, qty, lastDuration or Posting.Options().duration) or 0
 end
 
 -- Reads again shortly: Blizzard sends the list in parts, and rows can arrive
@@ -752,9 +839,11 @@ function Posting.ReadOwned()
                 auctionID = info.auctionID, itemID = itemID, qty = info.quantity or 0,
                 price = info.buyoutAmount, timeLeft = info.timeLeftSeconds,
                 breakEven = tracked[itemID] or nil,
+                itemLevel = GAM.CommodityCatalog.IsGear(itemID) and GAM.Gear.CompareLevel(itemID, info.itemKey.itemLevel) or nil,
+                itemSuffix = info.itemKey.itemSuffix, name = GAM.Gear.VersionName(info.itemKey.itemSuffix, info.itemLink),
             }
             Evaluate(auction, opts)
-            auction.deposit = Posting.Deposit(itemID, auction.qty, LastPostDuration(itemID) or opts.duration) or 0
+            auction.deposit = Posting.AuctionDeposit(auction.auctionID, itemID, auction.qty)
             local edit = session.cancelEdits[auction.auctionID]
             auction.on = Model.Cancellable(auction)
                 and (edit == nil and Model.CancelDefault(auction, opts) or edit == true)
@@ -768,7 +857,7 @@ function Posting.ReadOwned()
     for _, auction in ipairs(list) do
         if not seen[auction.itemID] then
             seen[auction.itemID] = true
-            local _, ts, prices = Posting.Listing(auction.itemID)
+            local _, ts, prices = Posting.Listing(auction.itemID, auction.itemLevel, auction.itemSuffix)
             if auction.stale or not auction.lowest or not prices or not ts or clock - ts > STALE_SECONDS then
                 stale[#stale + 1] = auction.itemID
             end
@@ -798,6 +887,7 @@ function Posting.Auctions()
     local opts = Posting.Options()
     for _, auction in ipairs(session.auctions) do
         Evaluate(auction, opts)
+        auction.refreshing = Posting.IsRefreshing(auction.itemID)
         local edit = session.cancelEdits[auction.auctionID]
         auction.on = Model.Cancellable(auction)
             and (edit == nil and Model.CancelDefault(auction, opts) or edit == true)
@@ -807,8 +897,14 @@ end
 
 -- ===== The one button =====
 
-local function FindBagLocation(itemID)
+local function FindBagLocation(itemID, isGear, suffix)
     if not (C_Container and ItemLocation) then return nil end
+    if isGear then
+        for _, piece in ipairs(GAM.Gear.InBags(itemID, suffix)) do
+            if not piece.locked then return piece.location end
+        end
+        return nil
+    end
     -- Crafted reagents land in the reagent bag (after the regular bags).
     for bag = 0, (NUM_TOTAL_EQUIPPED_BAG_SLOTS or 5) do
         for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
@@ -818,6 +914,18 @@ local function FindBagLocation(itemID)
             end
         end
     end
+end
+
+-- Gear goes up one piece per press, with a buyout and no bid; stacks as a commodity.
+local function SendPost(pending)
+    local api = C_AuctionHouse
+    if pending.gear then return pcall(api.PostItem, pending.location, pending.durationEnum, 1, nil, pending.price) end
+    return pcall(api.PostCommodity, pending.location, pending.durationEnum, pending.qty, pending.price)
+end
+local function ConfirmPost(pending)
+    local api = C_AuctionHouse
+    if pending.gear then return pcall(api.ConfirmPostItem, pending.location, pending.durationEnum, 1, nil, pending.price) end
+    return pcall(api.ConfirmPostCommodity, pending.location, pending.durationEnum, pending.qty, pending.price)
 end
 
 local function Timeout(pending)
@@ -852,7 +960,7 @@ function Posting.DoNext()
     if kind == "confirm" then
         session.warning = nil
         session.pending = target
-        local ok = pcall(api.ConfirmPostCommodity, target.location, target.durationEnum, target.qty, target.price)
+        local ok = ConfirmPost(target)
         if not ok then session.pending = nil; Notify(L("PT_POST_FAILED", "The post failed. Check the item and try again.")) end
         Timeout(target)
         Changed()
@@ -869,19 +977,26 @@ function Posting.DoNext()
         return true
     elseif kind == "post" then
         local opts = Posting.Options()
-        local location = FindBagLocation(target.itemID)
+        local location = FindBagLocation(target.itemID, target.gear, target.itemSuffix)
         if not location then Notify(L("PT_NOT_IN_BAGS", "The item is not in your bags (or is locked).")); return false end
-        local qty = target.qty
-        if api.GetAvailablePostCount then
+        if target.gear and not api.IsSellItemValid(location, false) then
+            session.edits[target.key] = { on = false }
+            Notify(L("PT_NOT_SELLABLE"))
+            return false
+        end
+        local qty = target.gear and 1 or target.qty
+        if not target.gear and api.GetAvailablePostCount then
             local ok, available = pcall(api.GetAvailablePostCount, location)
             if ok and tonumber(available) then qty = math.min(qty, available) end
         end
         if qty <= 0 then Notify(L("PT_NOT_IN_BAGS", "The item is not in your bags (or is locked).")); return false end
-        local pending = { kind = "post", itemID = target.itemID, qty = qty, price = target.price,
-            duration = opts.duration, durationEnum = DURATION_ENUM[opts.duration], location = location,
-            deposit = Posting.Deposit(target.itemID, qty, opts.duration) or 0 }
+        local pending = { kind = "post", itemID = target.itemID, key = target.key, itemSuffix = target.itemSuffix,
+            name = target.name, qty = qty, price = target.price,
+            duration = opts.duration, durationEnum = Model.DurationIndex(opts.duration), location = location,
+            deposit = Posting.Deposit(target.itemID, qty, opts.duration) or 0,
+            gear = target.gear, more = target.qty - qty }
         session.pending = pending
-        local ok = pcall(api.PostCommodity, location, pending.durationEnum, qty, pending.price)
+        local ok = SendPost(pending)
         if not ok then session.pending = nil; Notify(L("PT_POST_FAILED", "The post failed. Check the item and try again.")); return false end
         Timeout(pending)
         Changed()
@@ -908,7 +1023,10 @@ local function OnPosted(auctionID)
     session.pending = nil
     -- Untick after posting; the rest stays for next time.
     -- What stayed in bags; more than this later is new stock to post.
-    session.edits[pending.itemID] = { on = false, postedLeft = BagCount(pending.itemID) }
+    -- Gear goes up piece by piece: the row stays ticked until all of them are.
+    session.edits[pending.key] = pending.gear and pending.more > 0
+        and { on = true, qty = pending.more, price = pending.price }
+        or { on = false, postedLeft = BagCount(pending.itemID, pending.itemSuffix) }
     session.changedAt[pending.itemID] = time and time() or 0
     session.message = L("PT_POSTED", "Posted %d.", pending.qty)
     QueryOwned()
@@ -928,13 +1046,21 @@ local function RecordCancel(target)
     if target.itemID then session.changedAt[target.itemID] = time and time() or 0 end
     if GAM.CraftHistory then
         GAM.CraftHistory.Record("cancel", { itemID = target.itemID, qty = target.qty, copper = target.deposit or 0,
-            auctionID = target.auctionID })
+            auctionID = target.auctionID, itemSuffix = target.itemSuffix })
     end
     session.cancelEdits[target.auctionID] = nil
     for index, auction in ipairs(session.auctions) do
         if auction.auctionID == target.auctionID then table.remove(session.auctions, index); break end
     end
-    session.message = L("PT_CANCELLED", "Cancelled. The items come back by mail.")
+    local bags = BagCount(target.itemID, target.itemSuffix)
+    local key = GAM.Gear.VersionKey(target.itemID, target.itemSuffix)
+    -- Posted this visit, so unticked until more arrives: what is still in the
+    -- bags can take the cancelled auction's place without a trip to the mailbox.
+    local edit = session.edits[key]
+    if bags > 0 and edit and (edit.postedLeft or edit.replaces) then
+        session.edits[key] = { replaces = (edit.replaces or 0) + target.qty }
+    end
+    session.message = bags > 0 and L("PT_CANCELLED_IN_BAGS", nil, bags) or L("PT_CANCELLED")
     return true
 end
 Posting.RecordCancel = RecordCancel

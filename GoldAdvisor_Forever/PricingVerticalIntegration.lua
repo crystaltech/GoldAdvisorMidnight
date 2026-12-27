@@ -857,6 +857,14 @@ function Pricing.GetVerticalIntegrationScanItems(strat, patchTag)
     return items
 end
 
+-- What buying `quantity` takes from your bags: a vendor's packs are sold whole.
+function Pricing.CostToBuy(itemID, quantity, unitPrice)
+    if quantity == 0 then return 0 end
+    if not unitPrice then return nil end
+    local _, vendorPrice, _, vendorTotal = GAM.VendorPrices.ResolvePurchase(itemID, quantity)
+    return vendorTotal and vendorPrice == unitPrice and vendorTotal or quantity * unitPrice
+end
+
 local function BuildGraphLeafMetrics(ctx, mode)
     local plan = BuildGraphLeafPlan(ctx, mode)
     local results = {}
@@ -894,8 +902,7 @@ local function BuildGraphLeafMetrics(ctx, mode)
             }, ctx.patchTag, (mode == "economic") and requiredRaw or required)
             local userHave = CountOwnedReagentItems(itemID, itemIDs)
             local needToBuy = math.max(0, required - userHave)
-            local totalCost = (entry and entry.excludeFromCost) and 0
-                or ((needToBuy == 0) and 0 or (price and (needToBuy * price) or nil))
+            local totalCost = (entry and entry.excludeFromCost) and 0 or Pricing.CostToBuy(itemID, needToBuy, price)
             local totalCostFull = (entry and entry.excludeFromCost) and 0
                 or (price and (required * price) or nil)
             local missingPrice = (entry and not entry.excludeFromCost) and (needToBuy > 0) and not price
@@ -1040,7 +1047,7 @@ local function BuildDirectDisplayReagentMetrics(ctx, modelReagents)
             totalCostFull = excludeFromCost and 0 or (required * unitPrice)
         end
         if not totalCost and unitPrice then
-            totalCost = excludeFromCost and 0 or ((needToBuy == 0) and 0 or (needToBuy * unitPrice))
+            totalCost = excludeFromCost and 0 or Pricing.CostToBuy(itemID, needToBuy, unitPrice)
         end
         local missingPrice = (not excludeFromCost) and (needToBuy > 0) and not unitPrice
 
@@ -1068,411 +1075,6 @@ local function BuildDirectDisplayReagentMetrics(ctx, modelReagents)
     end
 
     return SummarizeDisplayReagentRows(rows)
-end
-
-local function BuildBreakdownNodePricing(ctx, resolvedEntry, requiredRaw, required)
-    local inputPolicy = GetInputRankPolicy(ctx.strat)
-    local itemID = resolvedEntry and resolvedEntry.itemID or nil
-    local itemIDs = (resolvedEntry and resolvedEntry.itemIDs) or (itemID and { itemID }) or {}
-    local have = CountOwnedReagentItems(itemID, itemIDs)
-    local needToBuy = math.max(0, required - have)
-
-    if resolvedEntry and resolvedEntry.excludeFromCost then
-        return {
-            have = have,
-            needToBuy = needToBuy,
-            effectiveUnitPrice = nil,
-            effectiveTotalCostToBuy = 0,
-            effectiveTotalCostFull = 0,
-            effectiveMissingPrice = false,
-            effectiveIsStale = false,
-            directUnitPrice = nil,
-            directTotalCostToBuy = 0,
-            directTotalCostFull = 0,
-            directMissingPrice = false,
-            directIsStale = false,
-        }
-    end
-
-    local effectivePrice, effectiveStale = Pricing.GetEffectivePriceForItem({
-        itemIDs = itemID and { itemID } or itemIDs,
-        name = resolvedEntry and resolvedEntry.name or nil,
-        skipDerivation = resolvedEntry and resolvedEntry.skipDerivation or false,
-        rankPolicyOverride = inputPolicy,
-    }, ctx.patchTag, requiredRaw)
-
-    local directPrice, directStale = GetDirectEffectivePriceForItem({
-        itemIDs = itemID and { itemID } or itemIDs,
-        name = resolvedEntry and resolvedEntry.name or nil,
-        rankPolicyOverride = inputPolicy,
-    }, ctx.patchTag, requiredRaw)
-
-    local function BuildTotals(price)
-        local totalCostToBuy = (needToBuy == 0) and 0 or (price and (needToBuy * price) or nil)
-        local totalCostFull = price and (requiredRaw * price) or nil
-        local missingPrice = (needToBuy > 0) and not price
-        return totalCostToBuy, totalCostFull, missingPrice
-    end
-
-    local effectiveTotalCostToBuy, effectiveTotalCostFull, effectiveMissingPrice = BuildTotals(effectivePrice)
-    local directTotalCostToBuy, directTotalCostFull, directMissingPrice = BuildTotals(directPrice)
-
-    return {
-        have = have,
-        needToBuy = needToBuy,
-        effectiveUnitPrice = effectivePrice,
-        effectiveTotalCostToBuy = effectiveTotalCostToBuy,
-        effectiveTotalCostFull = effectiveTotalCostFull,
-        effectiveMissingPrice = effectiveMissingPrice,
-        effectiveIsStale = effectiveStale,
-        directUnitPrice = directPrice,
-        directTotalCostToBuy = directTotalCostToBuy,
-        directTotalCostFull = directTotalCostFull,
-        directMissingPrice = directMissingPrice,
-        directIsStale = directStale,
-    }
-end
-
-local function BuildVIBreakdownData(ctx, metrics)
-    -- Keep queue metadata from the same execution traversal that computes
-    -- whole-batch inputs, inventory consumption, and cooldown capacity.  The
-    -- display tree below remains economic/detail-oriented; queue consumers use
-    -- this postorder list instead of re-rounding its fractional rows.
-    local executionPlan = BuildGraphLeafPlan(ctx, "execution")
-    local finalCrafts = math.floor(tonumber(metrics and metrics.recommendedCrafts or ctx.crafts) or 0)
-    if finalCrafts > 0 and executionPlan then
-        executionPlan.craftSteps[#executionPlan.craftSteps + 1] = {
-            recipeID = tonumber(ctx.strat and ctx.strat.recipeID),
-            producerStratID = ctx.strat and ctx.strat.id,
-            producerStratName = ctx.strat and ctx.strat.stratName,
-            craftsToProduce = finalCrafts,
-            craftsExecution = finalCrafts,
-            expectedOutputPerCraft = GetExecutionOutputPerCraft(ctx, ctx.strat, ctx.active),
-            outputItemID = ctx.active and ctx.active.outputs and ctx.active.outputs[1]
-                and ctx.active.outputs[1].itemIDs and ctx.active.outputs[1].itemIDs[1],
-            variantKey = "final",
-            reagents = ctx.active and ctx.active.reagents or {},
-        }
-    end
-    local rootOrder, rootMap = BuildMergedReagentMap(ctx, "none")
-    local statUsages = metrics and (metrics.statUsages
-        or (metrics.diagnostics and metrics.diagnostics.statUsages)) or {}
-    local statUsageByStratID = {}
-    for _, usage in ipairs(statUsages) do
-        if usage and usage.stratID then
-            statUsageByStratID[usage.stratID] = usage
-        end
-    end
-    local state = {
-        activeProducerKeys = {},
-        inventoryLedger = NewInventoryLedger(),
-        producerCraftsRemaining = {},
-        entries = {},
-        rootIndices = {},
-    }
-    local usedFallbackRows = false
-
-    local function AddEntry(entry)
-        entry.index = #state.entries + 1
-        state.entries[#state.entries + 1] = entry
-        return entry
-    end
-
-    local function ExpandNode(node, requiredQtyRaw, depth, parentIndex, inheritedExcluded)
-        if not node or not requiredQtyRaw or requiredQtyRaw <= 0 or depth > 12 then
-            return {
-                chainTotalCostFull = 0,
-                chainTotalCostToBuy = 0,
-                hasMissingPrice = false,
-                hasStale = false,
-            }, nil
-        end
-
-        local qtyForPricing = math.max(1, QuantizeRequiredAmount(requiredQtyRaw, "nearest"))
-        local resolvedEntry = ResolveGraphNodeEntry(ctx, node, qtyForPricing)
-        if not resolvedEntry then
-            return {
-                chainTotalCostFull = 0,
-                chainTotalCostToBuy = 0,
-                hasMissingPrice = false,
-                hasStale = false,
-            }, nil
-        end
-
-        if inheritedExcluded then
-            resolvedEntry.excludeFromCost = true
-        end
-
-        local required = QuantizeRequiredAmount(requiredQtyRaw, "nearest")
-        local pricingData = BuildBreakdownNodePricing(ctx, resolvedEntry, requiredQtyRaw, required)
-        local producer = nil
-        local expectedOutputPerCraft = nil
-        local stopReason = nil
-        local economicChoice = ctx.v2EconomicChoices
-            and resolvedEntry.itemID
-            and ctx.v2EconomicChoices[tostring(resolvedEntry.itemID)]
-            or nil
-
-        if resolvedEntry.excludeFromCost then
-            stopReason = "exclude_from_cost"
-        elseif resolvedEntry.skipDerivation then
-            stopReason = "skip_derivation"
-        elseif not ctx.chainActive then
-            stopReason = "vi_disabled"
-        elseif economicChoice and economicChoice.source == "direct" then
-            stopReason = "economic_direct"
-        else
-            producer = FindProducerMatch(ctx, resolvedEntry.itemID, state)
-            if not producer then
-                stopReason = "no_producer"
-            else
-                expectedOutputPerCraft = GetPlannerExpectedOutputPerCraft(ctx, producer)
-                if not expectedOutputPerCraft or expectedOutputPerCraft <= 0 then
-                    producer = nil
-                    stopReason = "invalid_output"
-                end
-            end
-        end
-
-        local requiredToProduce = requiredQtyRaw
-        local ownedIntermediateUsed = 0
-        if producer then
-            ownedIntermediateUsed = ConsumeOwnedFromLedger(
-                state.inventoryLedger,
-                resolvedEntry.itemID,
-                resolvedEntry.itemIDs,
-                requiredQtyRaw)
-            requiredToProduce = math.max(0, requiredQtyRaw - ownedIntermediateUsed)
-            if requiredToProduce <= 0 then
-                producer = nil
-                stopReason = "inventory"
-            end
-        end
-
-        if producer then
-            local craftsEconomicNeeded = requiredToProduce / expectedOutputPerCraft
-            local craftsExecutionNeeded = QuantizeRequiredAmount(craftsEconomicNeeded, "ceil")
-            local craftsExecutionAllowed = TakeProducerCraftCapacity(
-                state, producer, craftsExecutionNeeded)
-            if craftsExecutionAllowed <= 0 then
-                producer = nil
-                stopReason = "cooldown_capacity"
-            else
-                local producibleQty = craftsExecutionAllowed * expectedOutputPerCraft
-                requiredToProduce = math.min(requiredToProduce, producibleQty)
-            end
-        end
-
-        -- A non-craft node is an actual purchase in the selected plan.  Keep
-        -- its displayed/purchase cost on the direct quote just like the main
-        -- shopping projection; the derived quote is only meaningful for a
-        -- producer node whose children are shown below it.
-        local leafUsesDirectPrice = not producer and not resolvedEntry.excludeFromCost
-        local selectedUnitPrice = pricingData.effectiveUnitPrice
-        local selectedTotalCostToBuy = pricingData.effectiveTotalCostToBuy
-        local selectedTotalCostFull = pricingData.effectiveTotalCostFull
-        local selectedMissingPrice = pricingData.effectiveMissingPrice
-        if leafUsesDirectPrice then
-            selectedUnitPrice = pricingData.directUnitPrice
-            selectedTotalCostToBuy = pricingData.directTotalCostToBuy
-            selectedTotalCostFull = pricingData.directTotalCostFull
-            selectedMissingPrice = pricingData.directMissingPrice
-        end
-
-        local entry = AddEntry({
-            parentIndex = parentIndex,
-            childIndices = {},
-            depth = depth,
-            kind = producer and "craft" or "leaf",
-            name = resolvedEntry.name,
-            itemID = resolvedEntry.itemID,
-            itemIDs = resolvedEntry.itemIDs,
-            scanItemIDs = resolvedEntry.scanItemIDs,
-            requiredRaw = producer and requiredToProduce or requiredQtyRaw,
-            required = producer and QuantizeRequiredAmount(requiredToProduce, "ceil") or required,
-            have = pricingData.have,
-            ownedUsed = ownedIntermediateUsed,
-            needToBuy = pricingData.needToBuy,
-            excludeFromCost = resolvedEntry.excludeFromCost and true or false,
-            skipDerivation = resolvedEntry.skipDerivation and true or false,
-            stopReason = stopReason,
-            effectiveUnitPrice = selectedUnitPrice,
-            effectiveTotalCostToBuy = selectedTotalCostToBuy,
-            effectiveTotalCostFull = selectedTotalCostFull,
-            effectiveMissingPrice = selectedMissingPrice,
-            directUnitPrice = pricingData.directUnitPrice,
-            directTotalCostToBuy = pricingData.directTotalCostToBuy,
-            directTotalCostFull = pricingData.directTotalCostFull,
-            directMissingPrice = pricingData.directMissingPrice,
-            hasStale = pricingData.effectiveIsStale or pricingData.directIsStale,
-            selectedAlternativeName = resolvedEntry.selectedAlternativeName,
-            selectedAlternativeItemID = resolvedEntry.selectedAlternativeItemID,
-            selectionMode = resolvedEntry.selectionMode,
-        })
-
-        if producer then
-            local craftsEconomic = requiredToProduce / expectedOutputPerCraft
-            local craftsExecution = QuantizeRequiredAmount(craftsEconomic, "ceil")
-            local optimizedActive = PrepareOptimizedRecipeView(
-                ctx, producer.strat, producer.active, craftsEconomic, producer.outputItemID)
-            producer.active = optimizedActive or producer.active
-            local statUsage = (economicChoice and economicChoice.producerFormula) or statUsageByStratID[producer.strat.id]
-            entry.producerStratID = producer.strat.id
-            entry.recipeID = tonumber(producer.strat.recipeID)
-            entry.producerStratName = producer.strat.stratName
-            entry.profileKey = producer.strat.formulaProfile
-            entry.gearModeRequested = statUsage and statUsage.gearModeRequested or "auto"
-            entry.gearModeResolved = statUsage and statUsage.gearModeResolved or "current"
-            entry.gearPresetMissing = statUsage and statUsage.gearPresetMissing and true or false
-            entry.expectedOutputPerCraft = expectedOutputPerCraft
-            entry.craftsEconomic = craftsEconomic
-            entry.craftsExecution = craftsExecution
-
-            local chainTotalCostFull = 0
-            local chainTotalCostToBuy = 0
-            local hasMissingPrice = false
-            local hasStale = entry.hasStale
-            local scaledStartingAmt = GetScaledStartingAmountForCrafts(producer.active, craftsEconomic)
-            entry.selectedInputNames = {}
-            local selectedInputSet = {}
-
-            state.activeProducerKeys[producer.key] = true
-            for _, reagent in ipairs(producer.active.reagents or {}) do
-                local childQty = GetRequiredReagentAmountRaw(reagent, scaledStartingAmt, craftsEconomic)
-                local childSummary, childIndex = ExpandNode(reagent, childQty, depth + 1, entry.index, resolvedEntry.excludeFromCost)
-                if childIndex then
-                    entry.childIndices[#entry.childIndices + 1] = childIndex
-                    local childEntry = state.entries[childIndex]
-                    local selectedName = childEntry and childEntry.selectedAlternativeName
-                    if selectedName and not selectedInputSet[selectedName] then
-                        selectedInputSet[selectedName] = true
-                        entry.selectedInputNames[#entry.selectedInputNames + 1] = selectedName
-                    end
-                end
-                if childSummary then
-                    chainTotalCostFull = chainTotalCostFull + (childSummary.chainTotalCostFull or 0)
-                    chainTotalCostToBuy = chainTotalCostToBuy + (childSummary.chainTotalCostToBuy or 0)
-                    hasMissingPrice = hasMissingPrice or childSummary.hasMissingPrice
-                    hasStale = hasStale or childSummary.hasStale
-                end
-            end
-            state.activeProducerKeys[producer.key] = nil
-
-            if #entry.selectedInputNames == 0 then
-                entry.selectedInputNames = nil
-            end
-
-            entry.chainTotalCostFull = chainTotalCostFull
-            entry.chainTotalCostToBuy = chainTotalCostToBuy
-            entry.hasMissingPrice = hasMissingPrice
-            entry.hasStale = hasStale
-
-            return {
-                chainTotalCostFull = chainTotalCostFull,
-                chainTotalCostToBuy = chainTotalCostToBuy,
-                hasMissingPrice = hasMissingPrice,
-                hasStale = hasStale,
-            }, entry.index
-        end
-
-        entry.chainTotalCostFull = selectedTotalCostFull or 0
-        entry.chainTotalCostToBuy = selectedTotalCostToBuy or 0
-        entry.hasMissingPrice = selectedMissingPrice
-
-        return {
-            chainTotalCostFull = selectedTotalCostFull or 0,
-            chainTotalCostToBuy = selectedTotalCostToBuy or 0,
-            hasMissingPrice = selectedMissingPrice,
-            hasStale = entry.hasStale,
-        }, entry.index
-    end
-
-    for _, key in ipairs(rootOrder) do
-        local rootEntry = rootMap[key]
-        local _, rootIndex = ExpandNode(rootEntry, rootEntry.qty or 0, 0, nil, false)
-        if rootIndex then
-            state.rootIndices[#state.rootIndices + 1] = rootIndex
-        end
-    end
-
-    local fallbackReagents = metrics
-        and (metrics.shoppingReagents or metrics.reagents)
-        or nil
-    if #state.entries == 0 and type(fallbackReagents) == "table" then
-        for _, reagent in ipairs(fallbackReagents) do
-            local itemIDs = reagent.sourceItemIDs or (reagent.itemID and { reagent.itemID }) or {}
-            local scanItemIDs = reagent.scanItemIDs or (reagent.itemID and { reagent.itemID }) or itemIDs
-            local entry = AddEntry({
-                parentIndex = nil,
-                childIndices = {},
-                depth = 0,
-                kind = "leaf",
-                name = reagent.name,
-                itemID = reagent.itemID,
-                itemIDs = itemIDs,
-                scanItemIDs = scanItemIDs,
-                requiredRaw = reagent.requiredRaw or reagent.required or 0,
-                required = reagent.required or 0,
-                have = reagent.have,
-                needToBuy = reagent.needToBuy,
-                excludeFromCost = reagent.excludeFromCost and true or false,
-                skipDerivation = reagent.skipDerivation and true or false,
-                stopReason = "fallback_metrics",
-                effectiveUnitPrice = reagent.unitPrice,
-                effectiveTotalCostToBuy = reagent.totalCost,
-                effectiveTotalCostFull = reagent.totalCostFull,
-                effectiveMissingPrice = reagent.missingPrice and true or false,
-                directUnitPrice = reagent.unitPrice,
-                directTotalCostToBuy = reagent.totalCost,
-                directTotalCostFull = reagent.totalCostFull,
-                directMissingPrice = reagent.missingPrice and true or false,
-                hasStale = reagent.isStale and true or false,
-                chainTotalCostFull = reagent.totalCostFull or 0,
-                chainTotalCostToBuy = reagent.totalCost or 0,
-                hasMissingPrice = reagent.missingPrice and true or false,
-            })
-            state.rootIndices[#state.rootIndices + 1] = entry.index
-        end
-        usedFallbackRows = (#state.entries > 0)
-    end
-
-    return {
-        stratID = ctx.strat and ctx.strat.id or nil,
-        stratName = ctx.strat and ctx.strat.stratName or nil,
-        patchTag = ctx.patchTag,
-        -- The canonical shopping projection already contains execution-safe
-        -- quantities (including whole producer batches and inventory).  Keep
-        -- it beside the economic branch tree so the VI action plan never
-        -- reconstructs purchases from fractional expected-value leaves.
-        shoppingReagents = fallbackReagents,
-        chainActive = ctx.chainActive and true or false,
-        crafts = ctx.crafts,
-        startingAmount = ctx.startingAmt,
-        totalCostFull = metrics and (metrics.requiredCostFull or metrics.totalCostFull) or nil,
-        totalCostToBuy = metrics and (metrics.buyNowCost or metrics.totalCostToBuy) or nil,
-        netRevenue = metrics and metrics.netRevenue or nil,
-        profit = metrics and metrics.profit or nil,
-        roi = metrics and metrics.roi or nil,
-        breakEvenSell = metrics and metrics.breakEvenSell or nil,
-        finalOutputName = metrics and metrics.outputs and metrics.outputs[1] and metrics.outputs[1].name
-            or metrics and metrics.output and metrics.output.name
-            or ctx.strat and ctx.strat.stratName,
-        finalOutputItemID = metrics and metrics.outputs and metrics.outputs[1] and metrics.outputs[1].itemID
-            or metrics and metrics.output and metrics.output.itemID,
-        finalRecipeID = tonumber(ctx.strat and ctx.strat.recipeID),
-        finalExpectedOutput = metrics and metrics.outputs and metrics.outputs[1]
-            and (metrics.outputs[1].expectedQtyRaw or metrics.outputs[1].expectedQty)
-            or metrics and metrics.output and (metrics.output.expectedQtyRaw or metrics.output.expectedQty),
-        finalCraftsEconomic = metrics and metrics.effectiveCrafts or metrics and metrics.crafts or ctx.crafts,
-        finalCraftsExecution = metrics and metrics.recommendedCrafts,
-        finalGearModeRequested = metrics and metrics.gearModeRequested or "auto",
-        finalGearModeResolved = metrics and metrics.gearModeResolved or "current",
-        finalGearPresetMissing = metrics and metrics.gearPresetMissing and true or false,
-        rootIndices = state.rootIndices,
-        entries = state.entries,
-        usedFallbackRows = usedFallbackRows,
-        executionSteps = executionPlan and executionPlan.craftSteps or {},
-    }
 end
 
 BuildEconomicReagentMetrics = function(ctx)
@@ -1525,7 +1127,7 @@ BuildReagentMetrics = function(ctx)
         local userHave = CountOwnedReagentItems(itemID, entryIDs)
         local needToBuy = math.max(0, required - userHave)
 
-        local totalCost = excludeFromCost and 0 or ((needToBuy == 0) and 0 or (price and (needToBuy * price) or nil))
+        local totalCost = excludeFromCost and 0 or Pricing.CostToBuy(itemID, needToBuy, price)
         local totalCostFull = excludeFromCost and 0 or (price and (required * price) or nil)
         local missingPrice = (not excludeFromCost) and (needToBuy > 0) and not price
 
@@ -1577,7 +1179,6 @@ end
         GetScaledStartingAmountForCrafts = GetScaledStartingAmountForCrafts,
         ResolveGraphNodeEntry = ResolveGraphNodeEntry,
         FindProducerMatch = FindProducerMatch,
-        BuildVIBreakdownData = BuildVIBreakdownData,
         BuildEconomicReagentMetrics = BuildEconomicReagentMetrics,
         BuildReagentMetrics = BuildReagentMetrics,
         BuildDisplayReagentMetrics = BuildDisplayReagentMetrics,

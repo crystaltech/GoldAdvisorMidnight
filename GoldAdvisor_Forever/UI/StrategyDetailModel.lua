@@ -317,6 +317,117 @@ function Model.GetThinMarketNotice(projection)
     return nil
 end
 
+-- Who can craft what this character can't, or nil.
+function Model.GetLearnedByNotice(strat)
+    local knowledge = GAM.Leveling.GetRecipeKnowledge(strat)
+    if not knowledge or knowledge.state == "learned" or #knowledge.learnedBy == 0 then return nil end
+    return string.format(GAM.L["TT_LEARNED_BY"], table.concat(knowledge.learnedBy, ", "))
+end
+
+-- The item a craft's selling lines are about: its first output.
+local function MainOutput(projection)
+    return projection and projection.outputs and projection.outputs[1] or nil
+end
+
+-- What disenchanting one gives, for gear; nil for anything else.
+function Model.GetDisenchantNotice(projection)
+    local output = MainOutput(projection)
+    local text, missing = GAM.Disenchant.Describe(output and output.itemID)
+    if not text then return nil end
+    return string.format(GAM.L[missing and "UI_DISENCHANT_MISSING" or "UI_DISENCHANT"], text)
+end
+
+-- Gear made with a random suffix: how much the price depends on which one it gets.
+-- nil for anything else, and until this session's scan finds several.
+function Model.GetSuffixNotice(projection, formatPrice)
+    local output = MainOutput(projection)
+    if not (output and GAM.CommodityCatalog.IsGear(output.itemID)) then return nil end
+    local prices = GAM.Gear.SuffixPrices(output.itemID)
+    if #prices < 2 then return nil end
+    return string.format(GAM.L["UI_SUFFIXES"], #prices, formatPrice(prices[1]),
+        formatPrice(prices[math.ceil(#prices / 2)]), formatPrice(prices[#prices]))
+end
+
+-- The output's usual price (PriceHistory) and how a recent scan compares, with a tooltip
+-- listing the days. nil when nothing is made.
+local SAME_PRICE = 0.05   -- closer than this to the usual price reads as "the same"
+local OLD_SCAN_SECONDS = 86400
+function Model.GetPastPrices(projection, formatPrice)
+    local output = MainOutput(projection)
+    if not (output and output.itemID) then return nil end
+    local L, history = GAM.L, GAM.PriceHistory
+    local lines = { string.format(L["TT_PAST_PRICES_BODY"], history.KEEP_DAYS) }
+    lines[2] = GAM.Pricing.ExpectedSaleNote(output)
+    local days = history.Days(output.itemID)
+    for index = #days, 1, -1 do
+        local day = days[index]
+        lines[#lines + 1] = (day.ago == 0 and L["UI_TODAY"] or string.format(L["UI_DAYS_AGO"], day.ago))
+            .. ": " .. formatPrice(day.price)
+    end
+    local tooltip = table.concat(lines, "\n")
+    local usual, count = history.Usual(output.itemID)
+    if not usual then
+        return "|cff888888" .. string.format(L["UI_PAST_PRICE_FEW"], history.MIN_DAYS, count) .. "|r", tooltip
+    end
+    local entry = GAM:GetRealmCache()[output.itemID]
+    -- "Now" needs a scan from the last day that found some listed.
+    local current = entry and not entry.unreliable and time() - (entry.ts or 0) <= OLD_SCAN_SECONDS
+        and GAM.Pricing.ListedUnits(output.itemID) ~= 0
+    local now = current and (entry.bait and entry.bait.nextPrice or entry.minPrice)
+    if not now then return formatPrice(usual), tooltip end
+    local change = now / usual - 1
+    local text = L["UI_PAST_PRICE_SAME"]
+    if math.abs(change) >= SAME_PRICE then
+        text = string.format(change > 0 and L["UI_PAST_PRICE_HIGHER"] or L["UI_PAST_PRICE_LOWER"],
+            math.floor(math.abs(change) * 100 + 0.5))
+    end
+    return formatPrice(usual) .. " " .. text, tooltip
+end
+
+-- How the output sells (GAM.Demand), with a tooltip saying what that is based on.
+function Model.GetDemand(projection)
+    local output = MainOutput(projection)
+    if not (output and output.itemID) then return nil end
+    local text, poor = GAM.Demand.Describe(output.itemID)
+    if not text then text = "|cff888888" .. GAM.L["DM_NONE"] .. "|r"
+    elseif poor then text = "|cffffaa33" .. text .. "|r" end
+    return text, GAM.Demand.Tooltip(output.itemID)
+end
+
+-- Where the output leaves the most after the cut, with units listed and scan age
+-- (marked when fewer are listed than the batch makes, only a troll lists it, or the scan
+-- is a day old), and a tooltip with every place. For the player to judge: profit keeps
+-- using the active market.
+local PLACE_LABELS = { Alliance = "UI_AH_ALLIANCE", Horde = "UI_AH_HORDE", Neutral = "UI_AH_NEUTRAL", Vendor = "WF_VENDOR" }
+function Model.GetWhereToSell(projection, formatPrice)
+    local output = MainOutput(projection)
+    if not (output and output.itemID) then return nil end
+    local L, age = GAM.L, GAM.UI.MainWindowCommon.FormatAge
+    local places = GAM.Market.SalePlaces(output.itemID)
+    local lines, scanned = { L["TT_SELL_AT_BODY"] }, false
+    for index, place in ipairs(places) do
+        local text
+        if place.place == "Vendor" then
+            text = string.format(L["UI_SELL_EACH"], formatPrice(place.net))
+        elseif place.net then
+            text = string.format(L["UI_SELL_EACH"], formatPrice(place.net)) .. " "
+                .. (place.listed and string.format(L["UI_SELL_LISTED"],
+                    place.listed .. (place.partial and "+" or ""), age(place.ts)) or "(" .. age(place.ts) .. ")")
+        else
+            -- No age here: the entry's time is when a price was last seen, not the empty scan's.
+            text = place.ts and L["UI_SELL_NONE_LISTED"] or L["UI_SELL_NOT_SCANNED"]
+        end
+        scanned = scanned or place.ts ~= nil
+        lines[index + 1] = L[PLACE_LABELS[place.place]] .. ": " .. text
+    end
+    local tooltip, best = table.concat(lines, "\n"), places[1]
+    if not (scanned and best.net) then return "|cff888888" .. L["UI_SELL_SCAN"] .. "|r", tooltip end
+    local made = tonumber(output.expectedQtyRaw or output.expectedQty) or 0
+    local tooFew = best.listed and not best.partial and best.listed < made
+    local doubtful = tooFew or best.unreliable or (best.ts and time() - best.ts > OLD_SCAN_SECONDS)
+    return doubtful and "|cffffaa33" .. lines[2] .. "|r" or lines[2], tooltip
+end
+
 function Model.GetRankMixNotice(projection)
     if not projection then return nil end
     local reason = tostring(projection.rankMixReason or "live recipe data unavailable")
@@ -335,12 +446,12 @@ function Model.GetRankMixNotice(projection)
     end
     if reason == "recipe-not-known-here" then
         return (GAM.L and GAM.L["UI_RANK_ALT_UNKNOWN"])
-            or "This character does not know this recipe, so pricing uses rank 1 output. Open GAM once on the character who crafts it to save its rank."
+            or "This character does not know this recipe, so pricing uses rank 1 output. Open GAF once on the character who crafts it to save its rank."
     end
     -- Salvage: the rank follows skill, read when the profession is opened.
     if reason == "salvage-skill-unknown" then
         return (GAM.L and GAM.L["UI_RANK_SALVAGE_UNKNOWN"])
-            or "Pricing uses rank 1 output until GAM knows your skill for this recipe. Open the profession once on the character who crafts it."
+            or "Pricing uses rank 1 output until GAF knows your skill for this recipe. Open the profession once on the character who crafts it."
     end
     if reason == "salvage-skill" then
         local reachable = tonumber(projection.rankMixOutputQuality)
@@ -442,52 +553,6 @@ function Model.Project(result)
         gearTooltip = BuildGearTooltip(result),
         gearPresetMissing = (result.gearPresetMissing or result.gearStatValidity == "unobserved") and true or false,
     }
-end
-
--- Display a minimum whole-copper posting price, with an explicit full-stack
--- size. Never divide combined outputs into an artificial single-item price.
-local pendingStackItems, stackItemEvents = {}, nil
-local function RequestStackItem(itemID)
-    if not (itemID and C_Item and C_Item.RequestLoadItemDataByID and CreateFrame) then return end
-    if pendingStackItems[itemID] then return end
-    if not stackItemEvents then
-        stackItemEvents = CreateFrame("Frame")
-        stackItemEvents:RegisterEvent("ITEM_DATA_LOAD_RESULT")
-        stackItemEvents:SetScript("OnEvent", function(_, _, loadedID, success)
-            if not pendingStackItems[loadedID] then return end
-            pendingStackItems[loadedID] = nil
-            if not success then return end
-            for _, view in ipairs({ GAM.UI.MainWindow or {}, GAM.UI.StrategyDetail or {} }) do
-                if view.IsShown and view.IsShown() and view.Refresh then view.Refresh() end
-            end
-        end)
-    end
-    pendingStackItems[itemID] = true
-    C_Item.RequestLoadItemDataByID(itemID)
-end
-
-function Model.FormatBreakEven(projection, formatPrice)
-    local outputs = projection.outputs or {}
-    if #outputs > 1 then
-        local mixed = (GAM.L and GAM.L["UI_MIXED_OUTPUTS"] or "Mixed outputs")
-        return mixed, mixed
-    end
-    local price = tonumber(projection.breakEvenSell)
-    if not price or price ~= price or price < 0 or price == math.huge then return "—", "—" end
-    price = math.ceil(price)
-    local unitText = formatPrice(price)
-    local itemID = outputs[1] and outputs[1].itemID
-    local getInfo = C_Item and C_Item.GetItemInfo or GetItemInfo
-    local stackSize
-    if itemID and getInfo then stackSize = select(8, getInfo(itemID)) end
-    stackSize = tonumber(stackSize)
-    if not stackSize or stackSize <= 0 then
-        RequestStackItem(itemID)
-        return unitText, (GAM.L and GAM.L["UI_ITEM_DATA_UNAVAILABLE"] or "Item data unavailable")
-    end
-    stackSize = math.floor(stackSize)
-    if stackSize == 1 then return unitText, (GAM.L and GAM.L["UI_NOT_STACKABLE"] or "Not stackable") end
-    return unitText, string.format((GAM.L and GAM.L["UI_STACK_ITEMS"] or "%s (%d items)"), formatPrice(price * stackSize), stackSize)
 end
 
 function Model.FormatBatchBreakEven(projection, formatPrice)

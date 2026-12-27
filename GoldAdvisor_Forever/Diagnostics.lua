@@ -61,7 +61,7 @@ local function DumpItemIDs()
     for name in pairs(nameMap) do names[#names+1] = name end
     table.sort(names)
 
-    GAM.Log.Info("=== GAM Item ID Dump ===")
+    GAM.Log.Info("=== GAF Item ID Dump ===")
     GAM.Log.Info("-- Copy to a reference file; ??? = not in client cache yet")
 
     local totalIDs, mismatches, uncached = 0, 0, 0
@@ -371,7 +371,7 @@ local function DumpSelectedStrategyScans()
         end
     end
 
-    GAM.Log.Info("=== GAM Scan Dump: %s ===", tostring(strat.stratName or strat.id or "?"))
+    GAM.Log.Info("=== GAF Scan Dump: %s ===", tostring(strat.stratName or strat.id or "?"))
     GAM.Log.Info("patch=%s rankPolicy=%s crafts=%s expectedRaw=%.3f rounded=%d pricingQty=%d fillQty=%d",
         tostring(patchTag),
         tostring(rankPolicy),
@@ -462,7 +462,7 @@ local SCAN_OK_OUTCOMES = {
 
 local function DumpScanDiagnostics()
     local diagnostics = GAM.AHScan and GAM.AHScan.GetDiagnostics and GAM.AHScan.GetDiagnostics() or {}
-    GAM.Log.Info("=== GAM Scan Diagnostics ===")
+    GAM.Log.Info("=== GAF Scan Diagnostics ===")
     if #diagnostics == 0 then
         GAM.Log.Info("No scan results recorded this session. Scan at the Auction House, then run this again.")
     end
@@ -492,7 +492,7 @@ end
 local function DumpGearSets()
     local Cache = GAM.CraftingStatsCache
     local character = Cache and Cache.Ensure and Cache.Ensure()
-    GAM.Log.Info("=== GAM Gear Sets ===")
+    GAM.Log.Info("=== GAF Gear Sets ===")
     local professions = {}
     for profession in pairs(character and character.professionGear or {}) do
         professions[#professions + 1] = profession
@@ -532,7 +532,7 @@ local function DumpSupportSummary()
         return api and api(name) and "yes" or "no"
     end
     local strategies = GAM.Importer and GAM.Importer.GetAllStrats and #GAM.Importer.GetAllStrats() or 0
-    GAM.Log.Info("=== GAM Support Summary ===")
+    GAM.Log.Info("=== GAF Support Summary ===")
     GAM.Log.Info("addon=%s client=%s build=%s locale=%s translations=%s",
         tostring(GAM.C.ADDON_VERSION), tostring(version), tostring(build),
         tostring(GetLocale and GetLocale() or "?"), GAM.C.TRANSLATIONS_ENABLED and "on" or "off")

@@ -22,22 +22,23 @@ local PERIODS = { 7, 30, 0 }
 -- "suggestions" lists every suggestion; the others show the top three above
 -- their list.
 local MODES = { "items", "batches", "log", "suggestions" }
-local FILTERS = { false, "craft", "buy", "post", "sold", "expired", "cancel" }
+local FILTERS = { false, "craft", "buy", "post", "sold", "expired", "cancel", "vendored" }
 
 local VERDICT = {
-    more = { "|cff83e896", "HT_V_MORE", "Craft more" },
-    keep = { "|cffdddddd", "HT_V_KEEP", "Keep going" },
+    more = { "|cff83e896", "HT_V_MORE", "Sells well" },
+    keep = { nil, "HT_V_KEEP", "Keep going", theme = "body" },
     loss = { "|cffff8a7a", "HT_V_LOSS", "Losing money" },
     slow = { "|cffffc46b", "HT_V_SLOW", "Post less" },
     stuck = { "|cffffc46b", "HT_V_STUCK", "Unsold stock" },
-    few = { "|cff999999", "HT_V_FEW", "Not enough data" },
+    few = { nil, "HT_V_FEW", "Not enough data", theme = "muted" },
 }
 local EVENT = {
     craft = { "HT_E_CRAFT", "Crafted" }, buy = { "HT_E_BUY", "Bought" }, post = { "HT_E_POST", "Posted" },
     sold = { "HT_E_SOLD", "Sold" }, expired = { "HT_E_EXPIRED", "Expired" }, cancel = { "HT_E_CANCEL", "Cancelled" },
+    vendored = { "HT_E_VENDORED", "Vendored" },
 }
 -- Sign of the gold for each event: money in (+) or out (-).
-local EVENT_SIGN = { buy = -1, post = -1, sold = 1, expired = -1, cancel = -1 }
+local EVENT_SIGN = { buy = -1, post = -1, sold = 1, expired = -1, cancel = -1, vendored = 1 }
 
 local Common = GAM.UI.MainWindowCommon
 local function Money(copper, signed, short)
@@ -65,7 +66,7 @@ end
 local function ItemName(id)
     return ((C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)) or ("item:" .. tostring(id))) .. RankIcon(id)
 end
-local function Verdict(key) local v = VERDICT[key]; return v[1] .. L(v[2], v[3]) .. "|r" end
+local function Verdict(key) local v = VERDICT[key]; return (v[1] or Common.ThemeHex(v.theme)) .. L(v[2], v[3]) .. "|r" end
 local function Percent(value) return value and string.format("%d%%", math.floor(value * 100 + 0.5)) or "—" end
 -- Today: the time. This week: the weekday and time. Older: the date.
 local function When(t)
@@ -94,155 +95,33 @@ local function Tip(owner, title, lines, note)
     GameTooltip:Show()
 end
 
--- ===== Data =====
-
-local function Data()
-    local history, analysis = GAM.CraftHistory, GAM.CraftHistoryAnalysis
-    local since = period > 0 and ((GetServerTime and GetServerTime() or time()) - period * 86400) or 0
-    local events = history.Events({ since = since })
-    local breakEvens, opts = {}, GAM.Posting.Options()
-    local plan = GAM.CraftPlan
-    -- Finished plans in History keep their break-even (oldest first, newest wins).
-    for _, record in ipairs(history.ArchivedPlans and history.ArchivedPlans() or {}) do
-        for itemID, value in pairs(record.breakEven or {}) do
-            breakEvens[itemID] = GAM.Market.BreakEvenNow(value, record.breakEvenCut)
-        end
-    end
-    if plan and plan.Project and plan.OutputSummary then
-        local ok, projection = pcall(plan.Project)
-        if ok then
-            for _, row in ipairs(plan.OutputSummary(projection)) do
-                breakEvens[row.itemID] = row.breakEven and math.ceil(row.breakEven)
-            end
-        end
-    end
-    -- What each sale cost: its own batch (oldest first), as in the batches view.
-    local saleCosts = {}
-    local okBatches, _, costs = pcall(analysis.Batches, UI.BatchRecords(), history.Events(), history.PlanPurchases,
-        GAM.Posting.MarketPrice, GAM.C.AH_CUT,
-        function(record) return (history.MaterialCost(record.consumed, record.id, GAM.Posting.MarketPrice)) end)
-    if okBatches and costs then saleCosts = costs end
-    -- Unsold stock: bags, banks, listed and returned items in the mailbox.
-    local stock, memo = GAM.Stock, {}
-    local itemStats = analysis.ItemStats(events,
-        function(id) return (GAM.Posting.YourCost(id, breakEvens[id], opts, memo)) end,
-        function(id) return stock.Owned(id).total end,
-        function(id) return stock.Listed(id) end,
-        function(event) return saleCosts[event.id or event] end)
-    return events, itemStats, opts
-end
-
--- Every queue plan as a batch: finished ones from History, current ones live.
-function UI.BatchRecords()
-    local list = {}
-    for _, record in ipairs(GAM.CraftHistory.ArchivedPlans and GAM.CraftHistory.ArchivedPlans() or {}) do
-        list[#list + 1] = record
-    end
-    local plan = GAM.CraftPlan
-    for _, saved in ipairs(plan and plan.GetData and plan.GetData().plans or {}) do
-        if plan.BatchRecord then list[#list + 1] = plan.BatchRecord(saved) end
-    end
-    return list
-end
-
--- The newest batch that made the item with a known strategy and craft count.
-local function LatestBatchFor(itemID, records)
-    local best, bestT
-    for _, record in ipairs(records) do
-        if record.strategyID and (record.finalOutputs or {})[itemID] and (record.completed or 0) > 0 then
-            local t = record.createdAt or record.archivedAt or 0
-            if not best or t >= bestT then best, bestT = record, t end
-        end
-    end
-    return best
-end
-
--- How many crafts would bring stock up to a week of your own sales, using
--- the real yield of your latest batch. Never more days ahead than the sales
--- the rate is based on (one strong day is not a week), and never more than
--- the gold on hand can buy. nil when there is no batch to repeat.
-local GOLD_SHARE = 0.8   -- at most this share of your gold on one suggestion
-local function Restock(itemID, records)
-    local record, stock = LatestBatchFor(itemID, records), GAM.Stock
-    if not (record and stock) then return nil end
-    local perDay, span = stock.SalesPerDay(itemID)
-    local owned = stock.Owned(itemID).total
-    local yield = record.finalOutputs[itemID] / record.completed
-    -- Crafts of this strategy already in the queue count as stock on the way.
-    local queued = 0
-    for _, plan in ipairs(GAM.CraftPlan and GAM.CraftPlan.GetData and GAM.CraftPlan.GetData().plans or {}) do
-        if plan.strategyID == record.strategyID then
-            queued = queued + math.floor(math.max(0, (plan.target or 0) - (plan.completed or 0)) * yield)
-        end
-    end
-    local days = math.min(stock.WELL_STOCKED_DAYS, math.max(1, math.floor(span or 1)))
-    local out = { record = record, perDay = perDay, owned = owned, queued = queued, days = days,
-        crafts = GAM.CraftHistoryAnalysis.RestockCrafts(perDay, owned + queued, yield, days) }
-    if out.crafts <= 0 or not (GAM.Importer and GAM.PricingFacade) then return out end
-    local strat = GAM.Importer.GetStratByID(record.strategyID)
-    local ok, result = pcall(GAM.PricingFacade.CalculateCurrent, strat, record.patchTag or (strat and strat.patchTag))
-    result = ok and type(result) == "table" and result or nil
-    local minimum = GAM.CraftPlan and GAM.CraftPlan.MinProfit and GAM.CraftPlan.MinProfit()
-    local perCraft = result and tonumber(result.profitPerCraft)
-    -- History says it sold well, but today's prices decide whether to make more.
-    if perCraft and perCraft < 0 then
-        out.blocked = L("HT_LOSS_NOW", "Not suggested now: at current prices each craft loses %s. Scan again later.",
-            Money(math.floor(-perCraft)))
-        return out
-    end
-    if minimum and perCraft and perCraft < minimum then
-        out.blocked = L("HT_BELOW_MIN_PROFIT", "Not suggested: profit per craft is %s, below your minimum %s.",
-            Money(math.floor(perCraft)), Money(minimum))
-        return out
-    end
-    -- What one craft's materials cost if all of them are bought.
-    local cost = result and tonumber(result.requiredCostFull)
-    local crafts = result and tonumber(result.crafts)
-    if cost and crafts and cost > 0 and crafts > 0 and GetMoney then
-        -- Gold the queue's other materials still need is already spoken for.
-        local okCommitted, committed = pcall(GAM.CraftPlan.OpenBuysCost)
-        committed = okCommitted and tonumber(committed) or 0
-        local spare = math.max(0, (GetMoney() or 0) * GOLD_SHARE - committed)
-        local affordable = math.floor(spare / (cost / crafts))
-        if affordable < out.crafts then out.crafts, out.goldLimited = math.max(0, affordable), true end
-    end
-    return out
-end
-
 -- ===== Rows =====
+
+local function Days(count) return count == 1 and L("HT_DAYS_ONE", "1 day") or L("HT_DAYS_MANY", "%d days", count) end
 
 local function SuggestionRow(index)
     if suggestionRows[index] then return suggestionRows[index] end
-    local row = CreateFrame("Frame", nil, content)
-    row.bar = row:CreateTexture(nil, "ARTWORK"); row.bar:SetWidth(3)
-    row.bar:SetPoint("TOPLEFT"); row.bar:SetPoint("BOTTOMLEFT")
-    row.bg = row:CreateTexture(nil, "BACKGROUND"); row.bg:SetAllPoints()
+    local row = GAM.UI.StepCard.Create(content)
     -- One action at most: queue the suggested crafts.
-    row.action = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-    row.action:SetSize(118, 20); row.action:SetPoint("TOPRIGHT", -6, -4)
-    local common = GAM.UI.MainWindowCommon
-    if common and common.StyleComfortableButton then common.StyleComfortableButton(row.action, true) end
     row.action:SetScript("OnClick", function(self)
         local r = self.restock
-        if not (r and GAM.CraftPlan and GAM.CraftPlan.QueueMore) then return end
-        local ok, err = GAM.CraftPlan.QueueMore(r.record.strategyID, r.record.patchTag, r.crafts)
-        print("|cffffd100[GAM]|r " .. tostring(ok and GAM.CraftPlan.message or err))
+        if not r then return end
+        local ok, err = GAM.CraftPlan.QueueMore(r.strategyID, r.patchTag, r.crafts)
+        print("|cffffd100[GAF]|r " .. tostring(ok and GAM.CraftPlan.message or err))
         UI.Refresh()
     end)
     row.action:SetScript("OnEnter", function(self)
         local r = self.restock
         if not r then return end
-        Tip(self, L("HT_QUEUE_TITLE", "Add to the Craft Queue"), {
+        Tip(self, L("HT_QUEUE_TITLE", "Add to the Queue"), {
             { L("HT_SELLS_PER_DAY", "You sell per day"), string.format("%.1f", r.perDay or 0) },
             { L("HT_YOU_HAVE", "You have"), r.owned },
             { L("HT_IN_QUEUE", "Queued to make"), r.queued or 0 },
             { L("HT_CRAFTS", "Crafts"), r.crafts },
-        }, L("HT_QUEUE_NOTE", "Enough crafts for about %d days of your own sales (never more days than you have sales for), using your last batch's real yield. Crafts already queued count as stock, and it buys no more than 80%% of your gold after what the queue still needs. You can change the count in the Craft Queue.", r.days))
+        }, r.sizeLimited and L("HT_QUEUE_NOTE_SIZE") or r.listedFor and L("TD_TIP_LISTED", nil, r.listedFor, r.asked)
+            or L("HT_QUEUE_NOTE", "Enough crafts for about %s of your own sales (never more days than you have sales for), using your last batch's real yield. Crafts already queued count as stock, and it spends no more than a quarter of your gold, and keeps your gold reserve after what the queue still needs. You can change the count on the Queue tab.", Days(r.days)))
     end)
     row.action:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    row.title = Themed(Text(row, 12, "GameFontNormal"), "accent"); row.title:SetPoint("TOPLEFT", 10, -5)
-    row.body = Themed(Text(row, 11), "body"); row.body:SetWordWrap(true)
-    row.body:SetPoint("TOPLEFT", row.title, "BOTTOMLEFT", 0, -3); row.body:SetPoint("RIGHT", -6, 0)
     row:EnableMouse(true)
     Hover(row, function(self)
         local s = self.stats
@@ -263,9 +142,9 @@ local function ListRow(index)
     row.bg = row:CreateTexture(nil, "BACKGROUND"); row.bg:SetAllPoints()
     row.band = index % 2 == 1
     row.a = Themed(Text(row), "body"); row.a:SetPoint("LEFT", 4, 0); row.a:SetWordWrap(false)
-    row.d = Themed(Text(row), "body"); row.d:SetPoint("RIGHT", -4, 0); row.d:SetJustifyH("RIGHT"); row.d:SetWidth(104)
-    row.c = Themed(Text(row), "body"); row.c:SetPoint("RIGHT", row.d, "LEFT", -6, 0); row.c:SetJustifyH("RIGHT"); row.c:SetWidth(96)
-    row.b = Themed(Text(row), "body"); row.b:SetPoint("RIGHT", row.c, "LEFT", -6, 0); row.b:SetJustifyH("RIGHT"); row.b:SetWidth(116)   -- fits "1163/1429 81%"
+    row.d = Themed(Text(row), "body"); row.d:SetPoint("RIGHT", -4, 0); row.d:SetJustifyH("RIGHT")
+    row.c = Themed(Text(row), "body"); row.c:SetPoint("RIGHT", row.d, "LEFT", -12, 0); row.c:SetJustifyH("RIGHT")
+    row.b = Themed(Text(row), "body"); row.b:SetPoint("RIGHT", row.c, "LEFT", -12, 0); row.b:SetJustifyH("RIGHT")
     -- One line per row: long values are shortened, never wrapped.
     row.b:SetWordWrap(false); row.c:SetWordWrap(false); row.d:SetWordWrap(false)
     row.a:SetPoint("RIGHT", row.b, "LEFT", -6, 0)
@@ -273,6 +152,20 @@ local function ListRow(index)
     Hover(row, function(self) if self.tip then self.tip(self) end end)
     listRows[index] = row
     return row
+end
+
+-- Numbers take only the width they need; the rest is the item name's. Longer values are shortened.
+local COLUMN_MAX_WIDTH = { b = 116, c = 96, d = 104 }   -- b fits "1163/1429 81%"
+local function FitColumns(count)
+    for column, maxWidth in pairs(COLUMN_MAX_WIDTH) do
+        local width = 0
+        for index = 1, count do
+            local text = listRows[index][column]
+            text:SetWidth(0)   -- 0: as wide as its text
+            width = math.max(width, math.ceil(text:GetStringWidth()) + 2)
+        end
+        for index = 1, count do listRows[index][column]:SetWidth(math.min(width, maxWidth)) end
+    end
 end
 
 local function Place(frame, y, height)
@@ -289,7 +182,8 @@ function UI.Refresh()
     -- Visible, not just shown: the tab stays shown inside a closed window.
     if not host or not host:IsVisible() then return end
     if not (GAM.CraftHistory and GAM.CraftHistoryAnalysis) then return end
-    local events, stats, opts = Data()
+    local since = period > 0 and ((GetServerTime and GetServerTime() or time()) - period * 86400) or 0
+    local events, stats, opts = GAM.Restock.ItemResults(since)
     local analysis = GAM.CraftHistoryAnalysis
     local sum = analysis.Totals(events, stats)
     ApplyThemeColors()
@@ -297,8 +191,13 @@ function UI.Refresh()
     local values = { Money(-sum.spent, true), Money(sum.sold, true), Money(-sum.lost, true),
         Money(sum.realized, true), Money(sum.stock) }
     for index, stat in ipairs(stats_ui) do stat.value:SetText(values[index]) end
-    stats_ui[1].note = L("HT_SPENT_NOTE", "Materials bought for your Craft Queue plans. Other purchases in this period (work orders, shopping lists not for a queued plan): %s.",
+    stats_ui[1].note = L("HT_SPENT_NOTE", "Materials bought for what you queued. Other purchases in this period (work orders, shopping lists not for a queued plan): %s.",
         Money(-sum.other, true))
+    stats_ui[2].note = L("HT_SOLD_NOTE", "Auction House sales after the cut, plus %s from vendors for things you crafted.", Money(sum.vendored))
+    stats_ui[4].note = L("HT_REALIZED_NOTE", "Sales after the AH cut and crafts sold to a vendor, minus what you paid for the materials those items used, minus lost deposits. Gold in unsold stock is valued at what you paid. Only counts what GAF recorded.")
+        .. (sum.soldWithoutCost > 0 and "\n\n" .. L("HT_REALIZED_LEFT_OUT",
+            "Items sold at an unknown cost, left out here: %d.", sum.soldWithoutCost) or "")
+    if sum.soldWithoutCost > 0 then stats_ui[4].value:SetText(sum.realized == 0 and "—" or values[4] .. " *") end
     content:SetWidth(math.max(1, scroll:GetWidth()))
     local y = 0
 
@@ -310,34 +209,49 @@ function UI.Refresh()
         suggestions = {}
         for index = 1, math.min(analysis.MAX_SUGGESTIONS, #allSuggestions) do suggestions[index] = allSuggestions[index] end
     end
-    local records = UI.BatchRecords()
+    local records = GAM.Restock.BatchRecords()
     local colors = { more = { 0.51, 0.91, 0.59 }, loss = { 1, 0.54, 0.48 }, stuck = { 1, 0.77, 0.42 }, slow = { 1, 0.77, 0.42 } }
     for index, suggestion in ipairs(suggestions) do
         local row, s = SuggestionRow(index), suggestion.stats
         row.stats = s
         row:Show()
         local name = ItemName(s.itemID)
-        local title, body, restock
+        local title, body, restock, canQueue
         if suggestion.verdict == "more" then
-            title = L("HT_S_MORE", "Craft more %s", name)
             body = L("HT_S_MORE_BODY", "Sold %d of %d that finished (%s) at %s over what you paid, for %s. %d left.",
                 s.sold, s.resolved, Percent(s.sellThrough), Percent(s.margin), Money(s.realized, true), s.stock)
-            restock = Restock(s.itemID, records)
+            restock = GAM.Restock.FromSales(s.itemID, records)
+            canQueue = restock and not restock.blocked and restock.crafts > 0
+            -- Good sales so far do not mean that making more pays off today.
+            title = canQueue and L("HT_S_MORE", "Craft more %s", name) or L("HT_S_SELLS_WELL", "%s sells well", name)
             if restock and restock.blocked then body = body .. " " .. restock.blocked
-            elseif restock and restock.crafts > 0 and restock.goldLimited then
-                body = body .. " " .. L("HT_RESTOCK_GOLD", "You sell about %.1f a day; %d crafts is what 80%% of your gold buys after the queue's other materials.",
-                    restock.perDay, restock.crafts)
+            elseif restock and restock.goldNote then
+                body = body .. " " .. L("HT_RESTOCK_GOLD", "You sell about %.1f a day; suggested now: %s. %s",
+                    restock.perDay, Common.CraftCount(restock.crafts), restock.goldNote)
+            elseif restock and restock.crafts > 0 and restock.sizeLimited then
+                body = body .. " " .. L("HT_RESTOCK_SIZE", "You sell about %.1f a day; %s would earn the most now, because materials cost more the more you buy.",
+                    restock.perDay, Common.CraftCount(restock.crafts))
+            elseif restock and restock.crafts > 0 and restock.listedFor then
+                body = body .. " " .. L("HT_RESTOCK_LISTED", "You sell about %.1f a day; your last scan showed materials for %s.",
+                    restock.perDay, Common.CraftCount(restock.crafts))
             elseif restock and restock.crafts > 0 then
-                body = body .. " " .. L("HT_RESTOCK", "You sell about %.1f a day: %d crafts would cover about %d days.",
-                    restock.perDay, restock.crafts, restock.days)
+                body = body .. " " .. L("HT_RESTOCK", "You sell about %.1f a day: %s would cover about %s.",
+                    restock.perDay, Common.CraftCount(restock.crafts), Days(restock.days))
+            elseif restock and restock.perDay and restock.sizeLimited then
+                body = body .. " " .. L("HT_QUEUED_BEST", "You sell about %.1f a day, but what is queued already takes the cheaper materials: more would earn less now.",
+                    restock.perDay)
             elseif restock and restock.perDay then
-                body = body .. " " .. L("HT_STOCKED", "You already have (or have queued) about %d days of stock.",
-                    math.floor((restock.owned + (restock.queued or 0)) / restock.perDay + 0.5))
+                body = body .. " " .. L("HT_STOCKED", "You already have (or have queued) about %s of stock.",
+                    Days(math.floor((restock.owned + (restock.queued or 0)) / restock.perDay + 0.5)))
             end
         elseif suggestion.verdict == "loss" then
             title = L("HT_S_LOSS", "%s is losing gold", name)
             body = L("HT_S_LOSS_BODY", "Sold %d of %d that finished; %d expired. After what you paid and %s in lost deposits it made %s. Consider pausing it.",
                 s.sold, s.resolved, s.expired, Money(-s.lost, true), Money(s.realized, true))
+            if s.vendored > 0 then
+                body = L("HT_S_LOSS_VENDORED", "Sold %d of %d that finished; %d expired, and %d went to a vendor. After what you paid and %s in lost deposits it made %s. Consider pausing it.",
+                    s.sold, s.resolved, s.expired, s.vendored, Money(-s.lost, true), Money(s.realized, true))
+            end
         elseif suggestion.verdict == "stuck" then
             title = L("HT_S_STUCK", "%d %s unsold", s.stock, name)
             body = s.stockValue and L("HT_S_STUCK_BODY", "%s is sitting in them. Check the Posting tab: post them, or wait if the market is below your break-even.",
@@ -351,22 +265,10 @@ function UI.Refresh()
                 or L("HT_S_SLOW_BODY", "%d of %d that finished expired (%s). Smaller posts lose less deposit and tie up less gold.",
                     s.expired, s.resolved, Percent(s.expireRate))
         end
-        local canQueue = restock and not restock.blocked and restock.crafts > 0
         row.action.restock = canQueue and restock or nil
-        row.action:SetShown(canQueue and true or false)
-        row.action:SetText(canQueue and L("HT_QUEUE_CRAFTS", "Queue %d crafts", restock.crafts) or "")
-        row.title:ClearAllPoints(); row.title:SetPoint("TOPLEFT", 10, -5)
-        if canQueue then row.title:SetPoint("RIGHT", row.action, "LEFT", -6, 0) else row.title:SetPoint("RIGHT", -6, 0) end
-        -- The body starts below the Queue button so its first line is not covered.
-        row.body:ClearAllPoints()
-        row.body:SetPoint("TOPLEFT", row.title, "BOTTOMLEFT", 0, canQueue and -9 or -3)
-        row.body:SetPoint("RIGHT", -6, 0)
-        row.title:SetText(title); row.body:SetText(body)
-        local c = colors[suggestion.verdict] or { 1, 1, 1 }
-        row.bar:SetColorTexture(c[1], c[2], c[3], 1)
-        row.bg:SetColorTexture(band[1], band[2], band[3], band[4] or 1)
-        row.body:SetWidth(math.max(1, content:GetWidth() - 16))
-        y = Place(row, y, (canQueue and 32 or 26) + row.body:GetStringHeight()) + 6
+        local button = canQueue and Common.QueueLabel(restock.crafts)
+        local height = row:Fill(title, body, button, colors[suggestion.verdict])
+        y = Place(row, y, height) + 6
     end
     for index = #suggestions + 1, #suggestionRows do suggestionRows[index]:Hide() end
     -- More than fit above the list: a link to see them all.
@@ -378,7 +280,7 @@ function UI.Refresh()
     end
 
     -- By item or the raw log.
-    local rows = 0
+    local rows, muted = 0, Common.ThemeHex("muted")
     local function Line(a, b, c, d, tip)
         rows = rows + 1
         local row = ListRow(rows)
@@ -392,7 +294,7 @@ function UI.Refresh()
         Line(accent .. L("HT_ITEM", "Item") .. "|r", accent .. L("HT_SOLD_POSTED", "Sold/posted") .. "|r",
             accent .. L("HT_REALIZED", "Realized profit") .. "|r", accent .. L("HT_VERDICT", "Verdict") .. "|r",
             function(self) Tip(self, L("HT_VERDICT", "Verdict"), nil, L("HT_VERDICT_NOTE",
-                "Craft more: 80%+ sell-through and margin above your low-profit warning. Post less: 30%+ expired. Losing money: realized profit below zero. Needs 10+ posted items.")) end)
+                "Sells well: 80%+ sell-through and margin above your low-profit warning. Post less: 30%+ expired. Losing money: realized profit below zero. Needs 10+ posted items.")) end)
         table.sort(stats, function(a, b) return (a.realized or -math.huge) > (b.realized or -math.huge) end)
         for _, s in ipairs(stats) do
             local verdict = analysis.Verdict(s, opts.marginWarn)
@@ -400,7 +302,7 @@ function UI.Refresh()
                 s.posted == 0 and L("HT_NOT_POSTED", "not posted")
                     or s.resolved == 0 and (s.listed > 0 and L("HT_WAITING_SALES", "%d listed", s.listed)
                         or L("HT_NO_RESULT_COUNT", "%d no result", s.pending))
-                    or string.format("%d/%d |cff999999%s|r", s.sold, s.resolved, Percent(s.sellThrough)),
+                    or string.format("%d/%d %s%s|r", s.sold, s.resolved, muted, Percent(s.sellThrough)),
                 s.realized and Money(s.realized, true, true) or "—", Verdict(verdict),
                 function(self) Tip(self, ItemName(s.itemID), {
                     { L("HT_CRAFTED", "Crafted"), s.crafted },
@@ -408,6 +310,7 @@ function UI.Refresh()
                     { L("HT_STILL_LISTED", "Still listed"), s.listed },
                     { L("HT_NO_RESULT", "No result yet"), math.max(0, s.pending - s.listed) },
                     { L("HT_EXPIRED", "Expired"), s.expired .. " · " .. Money(-s.lost, true) },
+                    { L("HT_VENDORED", "Sold to a vendor"), s.vendored .. " · " .. Money(s.vendorRevenue) },
                     { L("HT_MARGIN", "Margin"), Percent(s.margin) },
                     { L("HT_UNSOLD", "Unsold"), s.stock .. (s.stockValue and (" · " .. Money(s.stockValue)) or "") },
                 }, s.cost and nil or L("HT_NO_COST", "Your cost is unknown (no recorded purchases for its queue plan), so profit is not shown.")) end)
@@ -417,14 +320,13 @@ function UI.Refresh()
         Line(accent .. L("HT_BATCH", "Batch") .. "|r", accent .. L("HT_SOLD_MADE", "Sold/made") .. "|r",
             accent .. L("HT_REALIZED", "Realized profit") .. "|r", accent .. L("HT_LEFT", "Left") .. "|r",
             function(self) Tip(self, L("HT_BATCH", "Batch"), nil, L("HT_BATCH_NOTE",
-                "Each Craft Queue plan from purchase to sale. Sales go to the oldest batch that made the item. Profit counts sold items only, at what the batch cost you.")) end)
-        local since = period > 0 and ((GetServerTime and GetServerTime() or time()) - period * 86400) or 0
+                "Each queued plan from purchase to sale. Sales go to the oldest batch that made the item. Profit counts sold items only, at what the batch cost you.")) end)
         local history = GAM.CraftHistory
         local batches = analysis.Batches(records, history.Events(), history.PlanPurchases, GAM.Posting.MarketPrice,
             GAM.C.AH_CUT, function(record) return (history.MaterialCost(record.consumed, record.id, GAM.Posting.MarketPrice)) end)
         for _, b in ipairs(batches) do
             if b.start >= since or b.left > 0 then
-                Line((b.record.name or "?") .. (b.start > 0 and (" |cff999999" .. When(b.start) .. "|r") or ""),
+                Line((b.record.name or "?") .. (b.start > 0 and (" " .. muted .. When(b.start) .. "|r") or ""),
                     string.format("%d/%d", b.sold, b.made),
                     b.realized and Money(b.realized, true, true) or "—",
                     b.left > 0 and L("HT_LEFT_COUNT", "%d left", b.left) or ("|cff83e896" .. L("HT_SOLD_OUT", "sold out") .. "|r"),
@@ -434,10 +336,11 @@ function UI.Refresh()
                         { L("HT_BOUGHT", "Bought for it"), Money(b.paid) },
                         { L("HT_COST", "Its items cost you"), b.cost and Money(b.cost) or "—" },
                         { L("HT_SOLD", "Sold"), b.sold .. " · " .. Money(b.revenue) },
+                        { L("HT_VENDORED_OF_THESE", "Of these, to a vendor"), b.vendored },
                         { L("HT_REALIZED", "Realized profit"), b.realized and Money(b.realized, true) or "—" },
                         { L("HT_UNSOLD", "Unsold"), b.left },
                     }, b.costSource == "used" and L("HT_COST_USED", "Cost counts the materials this batch really used, at what you paid (market price for anything not recorded as bought).")
-                        or b.cost and L("HT_COST_ESTIMATE", "Cost is estimated from the break-even: this batch was crafted before GAM counted materials used.")
+                        or b.cost and L("HT_COST_ESTIMATE", "Cost is estimated from the break-even: this batch was crafted before GAF counted materials used.")
                         or L("HT_NO_BATCH_COST", "The break-even for this batch is unknown, so profit is not shown.")) end)
             end
         end
@@ -465,7 +368,7 @@ function UI.Refresh()
     local empty = rows <= ((mode == "log" or mode == "suggestions") and 0 or 1)
     if mode == "suggestions" then empty = #allSuggestions == 0 end
     emptyText:SetText(mode == "suggestions"
-        and L("HT_NO_SUGGESTIONS", "No suggestions yet. An item needs 10+ posted in the selected period before GAM suggests anything.")
+        and L("HT_NO_SUGGESTIONS", "No suggestions yet. An item needs 10+ posted in the selected period before GAF suggests anything.")
         or L("HT_EMPTY", "Nothing recorded yet. Purchases, crafts, posts and sales appear here."))
     emptyText:SetShown(empty)
     if empty then
@@ -473,6 +376,7 @@ function UI.Refresh()
         y = Place(emptyText, y + 6, 40)
     end
     for index = rows + 1, #listRows do listRows[index]:Hide() end
+    FitColumns(rows)
     content:SetHeight(math.max(1, y + 6))
     if scroll.ScrollBar then scroll.ScrollBar:SetShown(content:GetHeight() > scroll:GetHeight()) end
 
@@ -496,10 +400,9 @@ function UI.Embed(parent)
     local totalsFrame = CreateFrame("Frame", nil, host); totalsFrame:SetHeight(64)
     totalsFrame:SetPoint("TOPLEFT", 6, -2); totalsFrame:SetPoint("RIGHT", -6, 0)
     local defs = {
-        { L("HT_SPENT", "Spent on materials"), true }, { L("HT_SOLD_AFTER_CUT", "Sold (after cut)") },
+        { L("HT_SPENT", "Spent on materials"), true }, { L("HT_SOLD_AFTER_CUT", "Sold (after cut)"), true },
         { L("HT_DEPOSITS_LOST", "Deposits lost"), L("HT_DEPOSITS_LOST_NOTE", "Deposits from auctions that expired or were cancelled. Posting fewer at a time, or shorter durations, lowers this.") },
-        { L("HT_REALIZED", "Realized profit"), L("HT_REALIZED_NOTE",
-            "Sales after the AH cut, minus what you paid for the materials those items used, minus lost deposits. Gold in unsold stock is valued at what you paid. Only counts what GAM recorded.") },
+        { L("HT_REALIZED", "Realized profit"), true },
         { L("HT_UNSOLD_GOLD", "Gold in unsold stock"), L("HT_UNSOLD_GOLD_NOTE", "Items still in bags, banks, unsold auctions or the mailbox, valued at what you paid. Gold sitting here is not working for you.") },
     }
     for index, def in ipairs(defs) do
@@ -545,7 +448,7 @@ function UI.Embed(parent)
     filterButton:SetPoint("LEFT", periodButton, "RIGHT", 6, 0)
     scroll = CreateFrame("ScrollFrame", nil, host, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", modeButton, "BOTTOMLEFT", 0, -8)
-    scroll:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -24, 22)
+    scroll:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -24, 34)
     content = CreateFrame("Frame", nil, scroll); content:SetSize(400, 1); scroll:SetScrollChild(content)
     scroll:SetScript("OnSizeChanged", function() UI.Refresh() end)
     -- "Show all N suggestions": opens the Suggestions view.
@@ -559,7 +462,7 @@ function UI.Embed(parent)
     moreLink:Hide()
     emptyText = Themed(Text(content, 11), "muted"); emptyText:SetWordWrap(true)
     emptyText:SetText(L("HT_EMPTY", "Nothing recorded yet. Purchases, crafts, posts and sales appear here."))
-    footer = Themed(Text(host, 10), "muted")
+    footer = Themed(Text(host, 10), "muted"); footer:SetWordWrap(true)
     footer:SetPoint("BOTTOMLEFT", 6, 4); footer:SetPoint("RIGHT", -6, 0)
     footer:SetText(L("HT_FOOTER", "Recorded on this character only. Suggestions need 10+ posted items; nothing changes unless you click."))
     host:SetScript("OnShow", UI.Refresh)

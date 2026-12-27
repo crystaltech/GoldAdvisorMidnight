@@ -44,7 +44,7 @@ function Mail.TrackedByName()
     local history = GAM.CraftHistory
     if not history then return byName end
     for _, event in ipairs(history.Events({ kind = "post" })) do
-        local name = NameOf(event.itemID)
+        local name = event.name or NameOf(event.itemID)
         if name then
             byName[name] = byName[name] or {}
             byName[name][event.itemID] = byName[name][event.itemID] or {}
@@ -86,9 +86,15 @@ function Mail.MatchSoldItem(candidates, count, bid)
     return best
 end
 
-function Mail.DepositPerUnit(posts)
-    local last = posts and posts[#posts]
-    return last and last.qty > 0 and (last.copper or 0) / last.qty or 0
+-- The deposit per unit of the post an expired auction came from: the one whose
+-- time ran out closest to the mail's arrival; without saved lengths, the last one.
+function Mail.DepositPerUnit(posts, arrival)
+    local best, bestGap = posts[#posts], math.huge
+    for _, post in ipairs(posts) do
+        local gap = post.duration and math.abs(post.t + post.duration * 3600 - arrival)
+        if gap and gap <= bestGap then best, bestGap = post, gap end
+    end
+    return best and best.qty > 0 and (best.copper or 0) / best.qty or 0
 end
 
 function Mail.Scan()
@@ -135,6 +141,7 @@ function Mail.Scan()
         end
     end
     Mail.inbox = inbox
+    if capture then capture.OnInboxRead(inbox, GetInboxNumItems() or 0) end
     -- The inbox updates many times a second while mail is open: log changes only.
     if invoices ~= Mail.lastInvoices and GAM.Log and GAM.Log.Debug then
         GAM.Log.Debug("Posting mail: %d sale invoices waiting", invoices)
@@ -152,7 +159,13 @@ function Mail.Init()
     -- Inbox updates can be missed; opening and closing the mailbox read it
     -- too, and so does a moment after each collect.
     for _, event in ipairs({ "MAIL_INBOX_UPDATE", "MAIL_SHOW", "MAIL_CLOSED" }) do frame:RegisterEvent(event) end
-    frame:SetScript("OnEvent", Scan)
+    frame:SetScript("OnEvent", function(_, event)
+        Scan()
+        -- Only a list the game just sent: before it arrives, and after closing, the inbox looks empty.
+        if event == "MAIL_INBOX_UPDATE" and GAM.AltMail.IsMailboxOpen() then
+            GAM.Log.Try("Mail from your characters", GAM.OtherCharacters.ReadInbox)
+        end
+    end)
     local function Soon() if C_Timer and C_Timer.After then C_Timer.After(1, Scan) end end
     for _, name in ipairs({ "TakeInboxMoney", "TakeInboxItem", "AutoLootMailItem" }) do
         if hooksecurefunc and type(_G[name]) == "function" then hooksecurefunc(name, Soon) end

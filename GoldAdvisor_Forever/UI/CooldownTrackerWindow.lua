@@ -407,7 +407,7 @@ local function EnsureWindow()
             SelectCurrentCrafter()
             Refresh()
         else
-            print("|cffff8800[GAM]|r " .. L("COOLDOWN_NO_OPEN_RECIPE", "Open a recipe in the profession window first."))
+            print("|cffff8800[GAF]|r " .. L("COOLDOWN_NO_OPEN_RECIPE", "Open a recipe in the profession window first."))
         end
     end)
     window.trackOpenBtn:SetScript("OnEnter", function(self)

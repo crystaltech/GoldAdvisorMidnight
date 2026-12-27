@@ -502,7 +502,7 @@ local function BuildToolsPage(content, Layout, shell, styleButton)
         if report then
             ShowTextExportPopup(T("DBG_AUDIT_REPORT", "Recipe audit report"), report)
         else
-            print("|cffff8800[GAM]|r " .. T("DBG_NO_AUDIT", "Run a recipe audit first."))
+            print("|cffff8800[GAF]|r " .. T("DBG_NO_AUDIT", "Run a recipe audit first."))
         end
     end)
     Layout.AddRow(content, T("DBG_AUDIT_COPY", "Copy last audit"), copyAudit,
@@ -529,7 +529,7 @@ local function BuildToolsPage(content, Layout, shell, styleButton)
     clearCache:SetScript("OnClick", function()
         if GAM.State and GAM.State.ClearPriceCache then GAM.State.ClearPriceCache() end
         GAM.Log.Info("Price cache cleared.")
-        print("|cffff8800[GAM]|r " .. T("MSG_CACHE_CLEARED", "Price cache cleared."))
+        print("|cffff8800[GAF]|r " .. T("MSG_CACHE_CLEARED", "Price cache cleared."))
     end)
     Layout.AddRow(content, T("DBG_PRICE_CACHE", "Price cache"), clearCache,
         T("DBG_PRICE_CACHE_HELP", "Clears saved prices. Scan again afterwards for fresh results."), 150)
@@ -537,7 +537,7 @@ local function BuildToolsPage(content, Layout, shell, styleButton)
     reload:SetScript("OnClick", function()
         GAM.Importer.Init()
         GAM.Log.Info("Data reloaded.")
-        print("|cffff8800[GAM]|r " .. T("MSG_DATA_RELOADED", "Strategy data reloaded."))
+        print("|cffff8800[GAF]|r " .. T("MSG_DATA_RELOADED", "Strategy data reloaded."))
     end)
     Layout.AddRow(content, T("DBG_STRATEGY_DATA", "Strategy data"), reload,
         T("DBG_STRATEGY_DATA_HELP", "Reloads the bundled strategy data without a /reload."), 150)

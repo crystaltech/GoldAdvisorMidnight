@@ -11,7 +11,7 @@ GAM.UI = GAM.UI or {}
 local UI = {}
 GAM.UI.PostingWindow = UI
 
-local host, scroll, content, hint, status, button, header, settingsButton
+local host, scroll, content, hint, status, button, header, recheckButton, settingsButton
 local itemRows, auctionRows = {}, {}
 local ahSection, emptyText, otherSection
 local focusBox
@@ -53,13 +53,8 @@ end
 local function ItemName(id)
     return ((C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)) or ("item:" .. tostring(id))) .. RankIcon(id)
 end
-local function Age(ts)
-    if not ts then return L("PT_AGE_UNKNOWN", "unknown") end
-    local seconds = math.max(0, (time and time() or 0) - ts)
-    if seconds < 120 then return L("PT_AGE_NOW", "just now") end
-    if seconds < 7200 then return L("PT_AGE_MIN", "%dm ago", math.floor(seconds / 60)) end
-    return L("PT_AGE_HOURS", "%dh ago", math.floor(seconds / 3600))
-end
+-- A row's or auction's name: with its suffix, for gear that has one.
+local function NameOf(data) return data.name or ItemName(data.itemID) end
 local function Percent(value) return string.format("%d%%", math.floor((value or 0) * 100 + 0.5)) end
 
 local function Text(parent, size, template)
@@ -95,27 +90,35 @@ local function StatusTip(owner, row)
     local s, f = row.status, row.flags or {}
     if s == "bank" then
         return Tip(owner, L("PT_TIP_BANK", "In your bank"), { { L("PT_BANK", "Bank"), row.bank } },
-            L("PT_TIP_BANK_NOTE", "Take them out of the bank to post. GAM only posts from bags."))
+            L("PT_TIP_BANK_NOTE", "Take them out of the bank to post. GAF only posts from bags."))
     elseif s == "mail" then
         return Tip(owner, L("PT_TIP_MAIL", "In your mailbox"), { { L("PT_RETURNED", "Returned"), row.mail } },
             L("PT_TIP_MAIL_NOTE", "Expired or cancelled items. Collect them from a mailbox, then post them here."))
     elseif s == "noprice" then
         return Tip(owner, L("PT_TIP_NOPRICE", "No price yet"), nil,
-            L("PT_TIP_NOPRICE_NOTE", "Open the Auction House so GAM can check the price, or type one."))
+            L("PT_TIP_NOPRICE_NOTE", "Open the Auction House so GAF can check the price, or type one."))
     elseif s == "bad" then
         local loss = (row.breakEven - row.price) * (1 - opts.ahCut)
         local next = row.tiers[2] and row.tiers[2].price >= row.breakEven and row.tiers[2].price
         return Tip(owner, L("PT_TIP_BELOW", "Below break-even"), {
             { L("PT_LOSS_EACH", "Loss each"), Money(loss) },
             { L("PT_LOSS_FOR", "Loss for %d", row.qty), Money(loss * row.qty) },
-        }, (next and L("PT_TIP_NEXT_ABOVE", "The next price, %s, is above break-even. Type it to match. ", Money(next)) or "")
+        }, (f.vendor and (L("PT_TIP_VENDOR", "A vendor pays %s each, more than this price leaves after the Auction House cut.", Money(f.vendor)) .. " ") or "")
+            .. (next and L("PT_TIP_NEXT_ABOVE", "The next price, %s, is above break-even. Type it to match. ", Money(next)) or "")
             .. (row.on and L("PT_TIP_TICKED_MARKET", "Ticked: it will post at this price.")
                 or L("PT_TIP_TICK_MARKET", "Tick the row to post at market anyway.")))
     end
     local notes = {}
     if f.unreliable then
-        notes[#notes + 1] = row.normal and L("PT_TIP_UNRELIABLE", "The only listings are far above this item's usual price (%s) in a very thin market, so GAM does not match them. It starts unticked at the usual price.", Money(row.normal))
-            or L("PT_TIP_UNRELIABLE_NONE", "The only listings look far above this item's usual price, and GAM has no usual price yet. Type a price to post it.")
+        notes[#notes + 1] = row.normal and L("PT_TIP_UNRELIABLE", "The only listings are far above this item's usual price (%s) in a very thin market, so GAF does not match them. It starts unticked at the usual price.", Money(row.normal))
+            or L("PT_TIP_UNRELIABLE_NONE", "The only listings look far above this item's usual price, and GAF has no usual price yet. Type a price to post it.")
+    end
+    if f.bait then
+        local bait = row.tiers.bait
+        notes[#notes + 1] = L("PT_TIP_BAIT", "Likely bait: only %d listed from %s, far below the next price, %s. GAF suggests the next price instead and starts it unticked.", bait.units, Money(bait.price), Money(bait.nextPrice))
+    end
+    if f.vendor then
+        notes[#notes + 1] = L("PT_TIP_VENDOR", "A vendor pays %s each, more than this price leaves after the Auction House cut.", Money(f.vendor))
     end
     if f.covered then
         notes[#notes + 1] = L("PT_TIP_COVERED", "Already listed: %d, about %s sell in %dh. It starts unticked so listings do not pile up; tick it to post more.",
@@ -128,10 +131,16 @@ local function StatusTip(owner, row)
             notes[#notes + 1] = L("PT_TIP_MAX_EXPIRES", "Expired %d times in the last 14 days, so it starts unticked. Try a lower price or a smaller quantity.", row.recentExpires or 0)
         end
     end
+    if f.versionUnpriced then
+        notes[#notes + 1] = row.prices and L("PT_TIP_VERSION_NONE") or L("PT_TIP_VERSION_UNSCANNED")
+    end
+    if f.versionHigh then
+        notes[#notes + 1] = L("PT_TIP_VERSION_HIGH", nil, Money(GAM.Gear.SuffixPrices(row.itemID)[1]))
+    end
     if f.noCompetition then notes[#notes + 1] = L("PT_TIP_NO_COMPETITION", "No competing listings.") end
     if f.thin then notes[#notes + 1] = L("PT_TIP_THIN", "Only %d listed at %s; the next price is %s. Type it to match instead.", row.tiers[1].qty, Money(row.tiers[1].price), Money(row.tiers[2].price)) end
     if f.lowMargin then notes[#notes + 1] = L("PT_TIP_LOW_MARGIN", "Only %s over break-even (warning under %s).", Percent(row.price / row.breakEven - 1), Percent(opts.marginWarn)) end
-    if row.refreshing then notes[#notes + 1] = L("PT_TIP_REFRESHING", "Still checking the price. You can post now at the last price (%s).", Age(row.ts)) end
+    if row.refreshing then notes[#notes + 1] = L("PT_TIP_REFRESHING", "Still checking the price. You can post now at the last price (%s).", GAM.UI.MainWindowCommon.FormatAge(row.ts)) end
     if #notes == 0 then
         return Tip(owner, L("PT_TIP_READY", "Ready"), nil,
             row.breakEven and L("PT_TIP_OVER_BE", "%s over break-even.", Percent(row.price / row.breakEven - 1)) or nil)
@@ -151,31 +160,35 @@ local function RowTip(owner, row, part)
         if row.bank > 0 then lines[#lines + 1] = { L("PT_BANK", "Bank"), row.bank } end
         if row.mail > 0 then lines[#lines + 1] = { L("PT_MAIL", "Mail"), row.mail } end
         if row.paid then lines[#lines + 1] = { L("PT_PAID", "You paid"), Money(math.floor(row.paid)) } end
-        return Tip(owner, ItemName(row.itemID), lines, row.other
-            and (row.fromPaid and L("PT_TIP_OTHER_PAID", "Found in your bags or bank; not from your Craft Queue. You bought these, so break-even is what you paid plus the Auction House cut. It starts unticked in case it is one of your materials.")
-                or L("PT_TIP_OTHER_NOTE", "Found in your bags or bank; not from your Craft Queue. Break-even is the current estimate of the strategy that makes it. It starts unticked in case it is one of your materials."))
-            or L("PT_TIP_ITEM_NOTE", "Made by your Craft Queue. Units reserved for a queued step are not offered."))
+        return Tip(owner, NameOf(row), lines, row.other
+            and (row.fromPaid and L("PT_TIP_OTHER_PAID", "Found in your bags or bank; not from your Queue. You bought these, so break-even is what you paid plus the Auction House cut. It starts unticked in case it is one of your materials.")
+                or L("PT_TIP_OTHER_NOTE", "Found in your bags or bank; not from your Queue. Break-even is the current estimate of the strategy that makes it. It starts unticked in case it is one of your materials."))
+            or L("PT_TIP_ITEM_NOTE", "Made by your Queue. Units reserved for a queued step are not offered."))
     elseif part == "price" then
         local t1, t2 = row.tiers[1], row.tiers[2]
+        if row.versionUnpriced then
+            return Tip(owner, L("PT_PRICE_EACH", "Price each"), nil, row.prices and L("PT_TIP_VERSION_NONE") or L("PT_TIP_VERSION_UNSCANNED"))
+        end
         if not t1 then
             return Tip(owner, L("PT_TIP_NO_COMPETITION", "No competing listings."), nil,
                 L("PT_TIP_EMPTY_PRICE", "Starting price is the higher of the last market price and break-even + %s.", Percent(opts.marginWarn)))
         end
         local lines = { { L("PT_LOWEST", "Lowest listing"), Money(t1.price) .. (t1.unknown and "" or (" · " .. L("PT_LISTED", "%d listed", t1.qty))) } }
         if t2 then lines[#lines + 1] = { L("PT_NEXT_PRICE", "Next price"), Money(t2.price) .. " · " .. L("PT_LISTED", "%d listed", t2.qty) } end
-        lines[#lines + 1] = { L("PT_PRICES_FROM", "Prices from"), Age(row.ts) .. (row.refreshing and (" " .. L("PT_REFRESHING", "(refreshing)")) or "") }
+        lines[#lines + 1] = { L("PT_PRICES_FROM", "Prices from"), GAM.UI.MainWindowCommon.FormatAge(row.ts) .. (row.refreshing and (" " .. L("PT_REFRESHING", "(refreshing)")) or "") }
         return Tip(owner, L("PT_PRICE_EACH", "Price each"), lines,
-            L("PT_TIP_PRICE_NOTE", "Starts at the lowest listing; GAM never undercuts. At an equal price the newest listing sells first. Type gold, silver and copper, e.g. 1g 20s 5c, or just gold, e.g. 52.40."))
+            L("PT_TIP_PRICE_NOTE", "Starts at the lowest listing, skipping likely bait; GAF does not undercut it. At an equal price the newest listing sells first. Type gold, silver and copper, e.g. 1g 20s 5c, or just gold, e.g. 52.40."))
     elseif part == "qty" then
         return Tip(owner, L("PT_QUANTITY", "Quantity"), {
             { L("PT_IN_BAGS", "In bags"), row.bags },
             { L("PT_TSM_SOLD", "TSM sold/day"), row.soldPerDay and string.format("%.1f", row.soldPerDay) or L("PT_UNAVAILABLE", "unavailable") },
             { L("PT_STARTING_QTY", "Starting quantity"), row.recQty },
-        }, L("PT_TIP_QTY_NOTE", "Type any amount up to what is in your bags."))
+        }, L("PT_TIP_QTY_NOTE", "Type any amount up to what is in your bags.")
+            .. (row.gear and " " .. L("PT_TIP_QTY_GEAR") or ""))
     elseif part == "max" then
         return Tip(owner, L("PT_MAX", "Max"), { { L("PT_IN_BAGS", "In bags"), row.bags } },
             L("PT_TIP_MAX_NOTE", "Post everything in your bags. Posting more than sells before the auction ends risks losing deposits."))
-    elseif part == "profit" then
+    elseif part == "profit" and row.price then   -- without a price: what the row's status says
         local lines = {
             { L("PT_AFTER_CUT", "After AH cut"), Money(row.price * (1 - opts.ahCut) * row.qty) },
         }
@@ -202,12 +215,23 @@ local function AuctionTip(owner, auction)
     }
     local afford = auction.cantAfford and (" " .. L("PT_TIP_CANT_AFFORD", "You need %s to cancel it.", Money(auction.cancelCost))) or ""
     if auction.breakEven then lines[#lines + 1] = { L("PT_BREAK_EVEN", "Break-even"), Money(auction.breakEven) } end
+    if auction.bait then
+        lines[#lines + 1] = { L("PT_BAIT", "Likely bait, ignored"), L("PT_BAIT_UNITS", "%d from %s", auction.bait.units, Money(auction.bait.price)) }
+    end
     if auction.ahead then lines[#lines + 1] = { L("PT_UNITS_AHEAD", "Units ahead of yours"), auction.ahead .. (auction.aheadExact and "" or "+") } end
     local s = auction.state
     if s == "unknown" then
-        return Tip(owner, L("PT_CHECKING_LOWEST", "Checking the lowest price"), lines,
-            GAM.ahOpen and L("PT_TIP_CHECKING_LOWEST", "GAM is checking the current lowest listing for this item.")
-                or L("PT_TIP_LOWEST_AH", "Open the Auction House so GAM can check the current lowest listing."))
+        if auction.refreshing then
+            return Tip(owner, L("PT_CHECKING_LOWEST", "Checking the lowest price"), lines,
+                L("PT_TIP_CHECKING_LOWEST", "GAF is checking the current lowest listing for this item."))
+        end
+        return Tip(owner, L("PT_LOWEST_NOT_CHECKED", "Lowest price not checked yet"), lines,
+            GAM.ahOpen and L("PT_TIP_PRESS_RECHECK", "Press Recheck to see whether someone listed it for less.")
+                or L("PT_TIP_LOWEST_AH", "Open the Auction House so GAF can check the current lowest listing."))
+    end
+    if s == "top" and auction.bait then
+        return Tip(owner, L("PT_BAIT_ONLY", "Only likely bait is cheaper"), lines,
+            L("PT_TIP_BAIT_ONLY", "A few units sit far below the next price, %s. GAF does not cancel your auction to match them.", Money(auction.bait.nextPrice)))
     end
     if s == "top" then
         return Tip(owner, L("PT_FIRST", "You are first in line"), lines, auction.alone
@@ -242,7 +266,7 @@ local function AuctionTip(owner, auction)
                 auction.ahead or 0, auction.qty or 0) .. afford)
     end
     Tip(owner, s == "matched" and L("PT_MATCHED", "Posted after you") or L("PT_UNDERCUT", "Undercut"), lines,
-        why .. " " .. (worth and L("PT_TIP_CANCEL", "Cancel and repost at %s; the items come back by mail first.", Money(auction.lowest))
+        why .. " " .. (worth and L("PT_TIP_CANCEL", nil, Money(auction.lowest))
             or L("PT_TIP_CANCEL_COST", "The lost deposit is over %s of the auction's value, so it is not ticked. You can still tick it.", Percent(opts.cancelDepositPct)))
         .. afford)
 end
@@ -271,6 +295,7 @@ end
 local function EditBox(parent, width, numeric)
     local box = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
     box:SetSize(width, 20); box:SetAutoFocus(false); box:SetJustifyH("RIGHT")
+    box:SetTextInsets(0, 6, 0, 0)   -- clear of the right border
     if numeric then box:SetNumeric(true) end
     local face, _, flags = box:GetFont()
     if face then box:SetFont(face, 11, flags) end
@@ -289,7 +314,7 @@ local function ItemRow(index)
     row.tick = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
     row.tick:SetSize(22, 22); row.tick:SetPoint("LEFT", 0, 0)
     row.tick:SetScript("OnClick", function(self)
-        GAM.Posting.SetEdit(row.data.itemID, "on", self:GetChecked() and true or false)
+        GAM.Posting.SetEdit(row.data.key, "on", self:GetChecked() and true or false)
     end)
     Hover(row.tick, function(self) RowTip(self, row.data, "tick") end)
     row.icon = row:CreateTexture(nil, "ARTWORK"); row.icon:SetSize(16, 16); row.icon:SetPoint("LEFT", 24, 0)
@@ -309,14 +334,14 @@ local function ItemRow(index)
     local maxFont = row.max:GetFontString()
     if maxFont then local face, _, flags = maxFont:GetFont(); if face then maxFont:SetFont(face, 10, flags) end end
     if Common.StyleComfortableButton then Common.StyleComfortableButton(row.max, false) end
-    row.max:SetScript("OnClick", function() GAM.Posting.SetEdit(row.data.itemID, "qty", row.data.bags) end)
+    row.max:SetScript("OnClick", function() GAM.Posting.SetEdit(row.data.key, "qty", row.data.bags) end)
     Hover(row.max, function(self) RowTip(self, row.data, "max") end)
     row.qty = EditBox(row, 38, true); row.qty:SetPoint("RIGHT", row.max, "LEFT", -4, 0)
     row.qty:SetScript("OnEditFocusLost", function(self)
         focusBox = nil
         if not self.cancel then
             local value = tonumber(self:GetText())
-            if value and value > 0 then GAM.Posting.SetEdit(row.data.itemID, "qty", math.floor(value)) end
+            if value and value > 0 then GAM.Posting.SetEdit(row.data.key, "qty", math.floor(value)) end
         end
         self.cancel = nil
         UI.Refresh()
@@ -327,7 +352,7 @@ local function ItemRow(index)
         focusBox = nil
         if not self.cancel then
             local copper = GAM.Pricing.ParseMoneyText(self:GetText())
-            if copper and copper > 0 then GAM.Posting.SetEdit(row.data.itemID, "price", copper) end
+            if copper and copper > 0 then GAM.Posting.SetEdit(row.data.key, "price", copper) end
         end
         self.cancel = nil
         UI.Refresh()
@@ -381,14 +406,15 @@ function UI.Refresh()
     settingsButton.info = suggest and { suggest = suggest, usual = usual, expires = expires, current = opts.duration }
     if suggest then
         hint:SetText(Common.ThemeHex("accent") .. L("PT_DURATION_HINT",
-            "Your auctions often expire before you're back. Try %dh auctions in Settings › Posting.", suggest) .. "|r")
+            "Your auctions often expire before you're back. Try %dh auctions.", suggest) .. "|r")
         settingsButton:Show()
         hint:SetPoint("RIGHT", settingsButton, "LEFT", -6, 0)
     else
-        hint:SetText(L("PT_HINT", "Tick what to post or cancel, change price or quantity if you like, then press the button."))
+        hint:SetText(L("PT_HINT", "Tick what to post or cancel, change price or quantity, then press the button."))
         settingsButton:Hide()
-        hint:SetPoint("RIGHT", host, "RIGHT", -6, 0)
+        hint:SetPoint("RIGHT", recheckButton, "LEFT", -8, 0)
     end
+    recheckButton:SetEnabled(GAM.ahOpen and true or false)
     local band = Common.ThemeColor("band")
     local function Band(texture, on) texture:SetColorTexture(band[1], band[2], band[3], on and (band[4] or 1) or 0) end
     Band(otherSection.bg, true); Band(ahSection.bg, true)
@@ -411,7 +437,7 @@ function UI.Refresh()
         local extra = ""
         if data.mail > 0 then extra = extra .. " " .. muted .. "+" .. data.mail .. " " .. L("PT_MAIL_SHORT", "mail") .. "|r" end
         if data.bank > 0 then extra = extra .. " " .. muted .. "+" .. data.bank .. " " .. L("PT_BANK_SHORT", "bank") .. "|r" end
-        row.name:SetText(ItemName(data.itemID) .. " " .. muted .. "(" .. data.bags .. ")|r" .. extra)
+        row.name:SetText(NameOf(data) .. " " .. muted .. "(" .. data.bags .. ")|r" .. extra)
         row.name:SetAlpha((data.on or data.bags == 0) and 1 or 0.6)
         local editable = data.bags > 0
         row.price:SetShown(editable); row.qty:SetShown(editable); row.max:SetShown(editable)
@@ -437,7 +463,6 @@ function UI.Refresh()
     for _, auction in ipairs(auctions) do
         if auction.state == "under" or auction.state == "matched" then counts.under = counts.under + 1 end
     end
-    ahSection.recheck:SetEnabled(GAM.ahOpen and true or false)
     ahSection.caption:SetText(not opts.checkAuctions and L("PT_AUCTIONS_OFF", "Checking your auctions is off (Settings › Posting).")
         or not GAM.ahOpen and not loaded and L("PT_AUCTIONS_OPEN_AH", "Open the Auction House to check your auctions.")
         or GAM.ahOpen and (GAM.Posting.session.auctionsReading or not loaded)
@@ -454,13 +479,15 @@ function UI.Refresh()
         local tickable = GAM.PostingModel.Cancellable(auction)
         row.tick:SetShown(tickable); row.tick:SetChecked(auction.on)
         row.icon:SetTexture(C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(auction.itemID) or 134400)
-        row.name:SetText(ItemName(auction.itemID) .. " |cff999999×" .. auction.qty .. "|r")
+        row.name:SetText(NameOf(auction) .. " " .. Common.ThemeHex("muted") .. "×" .. auction.qty .. "|r")
         local lowest = auction.lowest and (auction.state == "matched" and ("|cffffc46b" .. L("PT_POSTED_AFTER", "posted after you") .. "|r")
+            or auction.state == "top" and auction.bait and ("|cff83e896" .. L("PT_BAIT_AHEAD", "only likely bait is cheaper") .. "|r")
             or auction.state == "top" and ("|cff83e896" .. L("PT_YOURE_FIRST", "you're first") .. "|r")
             or auction.state == "higher" and ("|cffffc46b" .. L("PT_NEXT_HIGHER", "next seller %s higher", Money(auction.lowest - auction.price)) .. "|r")
             or L("PT_LOWER_BY", "%s lower", Common.SignedMoney(auction.lowest - auction.price)))
             or auction.alone and ("|cff83e896" .. L("PT_ONLY_SELLER_ROW", "only seller") .. "|r")
-            or (GAM.ahOpen and L("PT_CHECKING_PRICE", "checking price") or L("PT_UNKNOWN_LOWEST", "lowest unknown"))
+            or auction.refreshing and L("PT_CHECKING_PRICE", "checking price")
+            or GAM.ahOpen and L("PT_PRESS_RECHECK", "press Recheck") or L("PT_UNKNOWN_LOWEST", "lowest unknown")
         local left = auction.timeLeft and (math.floor(auction.timeLeft / 3600) .. "h") or ""
         local aheadText = auction.ahead and ((BreakUpLargeNumbers and BreakUpLargeNumbers(auction.ahead) or tostring(auction.ahead))
             .. (auction.aheadExact and "" or "+")) or nil
@@ -474,10 +501,12 @@ function UI.Refresh()
 
     -- Summary and the one button.
     local toPost, toCancel, profit, deposits, lost = 0, 0, 0, 0, 0
+    local withoutCost = 0
     for _, row in ipairs(rows) do
         if row.on and row.bags > 0 and row.qty > 0 and row.price then
             toPost = toPost + 1
-            profit = profit + (row.breakEven and GAM.PostingModel.Profit(row.price, row.breakEven, row.qty, opts) or 0)
+            if row.breakEven then profit = profit + GAM.PostingModel.Profit(row.price, row.breakEven, row.qty, opts)
+            else withoutCost = withoutCost + 1 end
             deposits = deposits + (posting.Deposit(row.itemID, row.qty, opts.duration) or 0)
         end
     end
@@ -486,18 +515,23 @@ function UI.Refresh()
     end
     local parts = {}
     if toCancel > 0 then parts[#parts + 1] = L("PT_SUMMARY_CANCEL", "%d to cancel (deposits lost %s)", toCancel, Common.SignedMoney(-lost)) end
-    if toPost > 0 then parts[#parts + 1] = L("PT_SUMMARY_POST", "%d to post · est. profit %s · deposits %s · %dh", toPost, Common.SignedMoney(profit), Money(deposits), opts.duration) end
+    if toPost > 0 then
+        local profitText = withoutCost == 0 and Common.SignedMoney(profit) or withoutCost == toPost and L("PT_PROFIT_UNKNOWN", "unknown")
+            or L("PT_PROFIT_PARTLY_KNOWN", "%s without %d of unknown cost", Common.SignedMoney(profit), withoutCost)
+        parts[#parts + 1] = L("PT_SUMMARY_POST", "%d to post · est. profit %s · deposits %s · %dh", toPost, profitText, Money(deposits), opts.duration)
+    end
     local message = posting.session.message
     status:SetText((message and (Common.ThemeHex("accent") .. message .. "|r\n") or "") .. (#parts > 0 and table.concat(parts, "\n") or (#rows > 0 and L("PT_NOTHING_TICKED", "Nothing ticked.") or "")))
     local total = toPost + toCancel
     local kind, target = posting.NextAction(rows, auctions)
+    local pressQty = target and (target.gear and 1 or target.qty)   -- gear: one piece per press
     local label
     if posting.IsBusy() then label = L("PT_WAITING", "Waiting for the Auction House...")
     elseif not GAM.ahOpen then label = L("PT_OPEN_AH_BUTTON", "Open the Auction House")
-    elseif kind == "confirm" then label = L("PT_CONFIRM_POST", "Confirm post: %s ×%d", ItemName(target.itemID), target.qty)
-    elseif kind == "cancel" then label = L("PT_CANCEL_NEXT", "Cancel %s ×%d  (1 of %d)", ItemName(target.itemID), target.qty, total)
-    elseif kind == "post" then label = total > 1 and L("PT_POST_NEXT_OF", "Post %s ×%d  (1 of %d)", ItemName(target.itemID), target.qty, total)
-        or L("PT_POST_NEXT", "Post %s ×%d", ItemName(target.itemID), target.qty)
+    elseif kind == "confirm" then label = L("PT_CONFIRM_POST", "Confirm post: %s ×%d", NameOf(target), target.qty)
+    elseif kind == "cancel" then label = L("PT_CANCEL_NEXT", "Cancel %s ×%d  (1 of %d)", NameOf(target), target.qty, total)
+    elseif kind == "post" then label = total > 1 and L("PT_POST_NEXT_OF", "Post %s ×%d  (1 of %d)", NameOf(target), pressQty, total)
+        or L("PT_POST_NEXT", "Post %s ×%d", NameOf(target), pressQty)
     else label = L("PT_NOTHING_TO_POST", "Nothing to post") end
     button:SetText(label)
     button:SetEnabled(kind ~= nil and GAM.ahOpen and not posting.IsBusy())
@@ -510,14 +544,21 @@ function UI.Embed(parent)
     if host then return end
     host = CreateFrame("Frame", nil, parent)
     host:SetAllPoints(parent)
-    hint = Themed(Text(host, 11), "muted"); hint:SetPoint("TOPLEFT", 6, -2); hint:SetPoint("RIGHT", -6, 0); hint:SetWordWrap(true)
-    hint:SetText(L("PT_HINT", "Tick what to post or cancel, change price or quantity if you like, then press the button."))
+    -- Recheck: re-read your auctions and re-check prices now. Where the list pages have their scan button.
+    recheckButton = CreateFrame("Button", nil, host, "UIPanelButtonTemplate")
+    recheckButton:SetSize(110, 24); recheckButton:SetPoint("TOPRIGHT", -4, 0); recheckButton:SetText(L("PT_RECHECK", "Recheck"))
+    Common.StyleComfortableButton(recheckButton, false)
+    recheckButton:SetScript("OnClick", function() GAM.Posting.Recheck() end)
+    Hover(recheckButton, function(self)
+        Tip(self, L("PT_RECHECK", "Recheck"), nil, L("PT_TIP_RECHECK"))
+    end)
+    hint = Themed(Text(host, 11), "muted"); hint:SetPoint("TOPLEFT", 6, -2); hint:SetWordWrap(true)
+    hint:SetHeight(28); hint:SetJustifyV("TOP")   -- two lines; the columns start below them
+    hint:SetText(L("PT_HINT", "Tick what to post or cancel, change price or quantity, then press the button."))
     settingsButton = CreateFrame("Button", nil, host, "UIPanelButtonTemplate")
-    settingsButton:SetSize(70, 18); settingsButton:SetPoint("TOPRIGHT", -6, 0)
+    settingsButton:SetSize(70, 24); settingsButton:SetPoint("RIGHT", recheckButton, "LEFT", -6, 0)
     settingsButton:SetText(L("PT_SETTINGS", "Settings"))
-    local settingsFont = settingsButton:GetFontString()
-    if settingsFont then local face, _, flags = settingsFont:GetFont(); if face then settingsFont:SetFont(face, 10, flags) end end
-    if Common.StyleComfortableButton then Common.StyleComfortableButton(settingsButton, false) end
+    Common.StyleComfortableButton(settingsButton, false)
     settingsButton:Hide()
     settingsButton:SetScript("OnClick", function()
         -- Opened once: the prompt rests for a week whatever is chosen.
@@ -533,7 +574,7 @@ function UI.Embed(parent)
             math.floor(info.usual + 0.5), info.current, info.expires))
     end)
     header = CreateFrame("Frame", nil, host); header:SetHeight(16)
-    header:SetPoint("TOPLEFT", hint, "BOTTOMLEFT", 0, -6); header:SetPoint("RIGHT", host, "RIGHT", -28, 0)
+    header:SetPoint("TOPLEFT", 6, -34); header:SetPoint("RIGHT", host, "RIGHT", -28, 0)
     local function Head(text, anchorX, width, justify)
         local fs = Themed(Text(header, 10), "accent"); fs:SetText(text)
         fs:SetJustifyH(justify or "RIGHT"); fs:SetWidth(width); fs:SetPoint("RIGHT", header, "RIGHT", anchorX, 0)
@@ -549,26 +590,11 @@ function UI.Embed(parent)
     content = CreateFrame("Frame", nil, scroll); content:SetSize(400, 1); scroll:SetScrollChild(content)
     scroll:SetScript("OnSizeChanged", function() UI.Refresh() end)
     emptyText = Themed(Text(content, 11), "muted"); emptyText:SetWordWrap(true)
-    emptyText:SetText(L("PT_EMPTY", "Nothing to post yet. Items your Craft Queue makes appear here."))
-    otherSection = SectionHeader(content, L("PT_OTHER_ITEMS", "Other items GAM strategies make"), nil,
-        L("PT_TIP_OTHER_SECTION", "Items in your bags or bank that a GAM strategy makes, including ones crafted before tracking. They start unticked. Turn this list off in Settings > Posting."))
+    emptyText:SetText(L("PT_EMPTY", "Nothing to post yet. Items your Queue makes appear here."))
+    otherSection = SectionHeader(content, L("PT_OTHER_ITEMS", "Other items GAF strategies make"), nil,
+        L("PT_TIP_OTHER_SECTION", "Items in your bags or bank that a GAF strategy makes, including ones crafted before tracking. They start unticked. Turn this list off in Settings > Posting."))
     otherSection.caption:SetText(L("PT_OTHER_CAPTION", "tick to post"))
     ahSection = SectionHeader(content, L("PT_ON_AH", "On the Auction House"))
-    -- Recheck: re-read your auctions and re-check prices now.
-    local recheck = CreateFrame("Button", nil, ahSection, "UIPanelButtonTemplate")
-    recheck:SetSize(64, 18); recheck:SetPoint("RIGHT", -4, 0); recheck:SetText(L("PT_RECHECK", "Recheck"))
-    local recheckFont = recheck:GetFontString()
-    if recheckFont then local face, _, flags = recheckFont:GetFont(); if face then recheckFont:SetFont(face, 10, flags) end end
-    if Common.StyleComfortableButton then Common.StyleComfortableButton(recheck, false) end
-    recheck:SetScript("OnClick", function() GAM.Posting.Recheck() end)
-    Hover(recheck, function(self)
-        Tip(self, L("PT_RECHECK", "Recheck"), nil, L("PT_TIP_RECHECK",
-            "Re-read your auctions and check the current prices of the items here. Items scanned in the last 2 minutes are skipped unless you posted or cancelled them since. To have prices checked on their own, turn on Check prices automatically in Settings › Posting."))
-    end)
-    ahSection.caption:ClearAllPoints()
-    ahSection.caption:SetPoint("RIGHT", recheck, "LEFT", -8, 0)
-    ahSection.caption:SetPoint("LEFT", ahSection.label, "RIGHT", 8, 0)
-    ahSection.recheck = recheck
     status = Themed(Text(host, 11), "body"); status:SetWordWrap(true)
     status:SetPoint("BOTTOMLEFT", 6, 36); status:SetPoint("RIGHT", host, "RIGHT", -6, 0); status:SetHeight(36)
     status:SetJustifyV("BOTTOM")

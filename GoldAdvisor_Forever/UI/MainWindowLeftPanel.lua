@@ -14,6 +14,7 @@ end
 
 function LeftPanelUI.Build(args)
     local panel = args.panel
+    local windowFrame, headerAnchor = args.windowFrame, args.headerAnchor
     local themeRefs = args.themeRefs or {}
     local leftPanelChecks = args.leftPanelChecks or {}
     local L = args.localizer or GAM.L or {}
@@ -35,7 +36,6 @@ function LeftPanelUI.Build(args)
     local relayoutPanels = args.relayoutPanels or Noop
     local refreshBestStratCard = args.refreshBestStratCard or Noop
     local refreshVisibleDetail = args.refreshVisibleDetail or Noop
-    local hideBreakdownWindow = args.hideBreakdownWindow or Noop
     local doScan = args.doScan or Noop
     local scanSelectedStrat = args.scanSelectedStrat or Noop
     local toggleShoppingSync = args.toggleShoppingSync or Noop
@@ -110,7 +110,7 @@ function LeftPanelUI.Build(args)
     profMenu._gamOpaqueBackground = true
     profMenu:SetBackdropColor(0.035, 0.035, 0.035, 1)
     profMenu:SetScript("OnShow", function(self)
-        -- Reparenting between Mini and Full may reset inherited frame ordering.
+        -- Reparenting between the narrow and wide layouts may reset inherited frame ordering.
         self:SetFrameStrata("DIALOG")
         self:SetFrameLevel(math.max(panel:GetFrameLevel(), ddProf:GetFrameLevel()) + 20)
         self:SetAlpha(1)
@@ -122,10 +122,17 @@ function LeftPanelUI.Build(args)
 
     local ddPool, profRows = {}, {}
     local selectionPreset = "mine"
-    local miniFilters = false
+    local miniFilters -- nil until the first layout places the filters
     local learned = {}
     local CHECK_ON = "|TInterface\\Buttons\\UI-CheckBox-Check:14:14|t "
     local CHECK_OFF = "|TInterface\\Buttons\\UI-CheckBox-Highlight:14:14|t "
+
+    -- Below the professions: "Gear only" (nil unless BoE gear is included) and Done.
+    local function GearViewOffered() return getOpts().includeBoE == true end
+    local function ExtraRows()
+        local gearRow = GearViewOffered() and #ddPool + 3 or nil
+        return gearRow, (gearRow or #ddPool + 2) + 1
+    end
 
     local function UpdateProfDDText()
         local names = {}
@@ -138,6 +145,7 @@ function LeftPanelUI.Build(args)
             elseif #names == 1 then label = names[1]
             else label = #names .. " professions" end
         end
+        if GearViewOffered() and getOpts().gearOnly then label = label .. " · " .. L["UI_GEAR_ONLY"] end
         ddProf:SetText(label .. "  v")
         attachButtonTooltip(ddProf, "Professions",
             (#names > 0 and table.concat(names, ", ") or "No professions selected.")
@@ -146,6 +154,7 @@ function LeftPanelUI.Build(args)
 
     local function RefreshProfMenuRows()
         local selected = getFilterProfSingleSet()
+        local gearRow = ExtraRows()
         for i, row in ipairs(profRows) do
             local prof = ddPool[i - 2]
             if i == 1 then row.text:SetText("My professions")
@@ -153,6 +162,8 @@ function LeftPanelUI.Build(args)
             elseif prof then
                 row.text:SetText((selected[prof] and CHECK_ON or CHECK_OFF) .. prof
                     .. (learned[prof] and " (learned)" or ""))
+            elseif i == gearRow then
+                row.text:SetText((getOpts().gearOnly and CHECK_ON or CHECK_OFF) .. L["UI_GEAR_ONLY"])
             else row.text:SetText("Done") end
         end
     end
@@ -177,7 +188,8 @@ function LeftPanelUI.Build(args)
         end
         table.sort(ddPool)
         learned = buildPlayerProfessionSet() or {}
-        for i = 1, #ddPool + 3 do
+        local gearRow, doneRow = ExtraRows()
+        for i = 1, doneRow do
             local row = profRows[i]
             if not row then
                 row = CreateFrame("Button", nil, profMenu)
@@ -196,8 +208,10 @@ function LeftPanelUI.Build(args)
             end
             local index = i
             row:SetScript("OnClick", function()
-                if index == #ddPool + 3 then profMenu:Hide(); return end
-                if index <= 2 then
+                if index == doneRow then profMenu:Hide(); return end
+                if index == gearRow then
+                    getOpts().gearOnly = not getOpts().gearOnly
+                elseif index <= 2 then
                     SelectPreset(index == 1 and "mine" or "all")
                 else
                     selectionPreset = nil
@@ -213,8 +227,8 @@ function LeftPanelUI.Build(args)
             end)
             row:Show()
         end
-        for i = #ddPool + 4, #profRows do profRows[i]:Hide() end
-        profMenu:SetHeight(8 + (#ddPool + 3) * 26)
+        for i = doneRow + 1, #profRows do profRows[i]:Hide() end
+        profMenu:SetHeight(8 + doneRow * 26)
         RefreshProfMenuRows()
         UpdateProfDDText()
     end
@@ -256,47 +270,8 @@ function LeftPanelUI.Build(args)
         (L and L["TT_VI_BODY"]) or "Include the cost of crafting intermediate materials instead of assuming they are bought from the Auction House."
     )
 
-    local viBreakdownOwn = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
-    viBreakdownOwn:SetPoint("TOPLEFT", panel, "TOPLEFT", LP + 10, -182)
-
-    local viBreakdownLbl = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    viBreakdownLbl:SetPoint("LEFT", viBreakdownOwn, "RIGHT", 0, 0)
-    viBreakdownLbl:SetWidth(panelWidth - LP * 2 - 30)
-    viBreakdownLbl:SetJustifyH("LEFT")
-    viBreakdownLbl:SetText((L and L["V2_VI_BREAKDOWN"]) or "Show VI breakdown")
-    viBreakdownLbl:SetTextColor(labelColor[1], labelColor[2], labelColor[3], labelColor[4] or 1)
-    applyFontSize(viBreakdownLbl, softInk and 10 or 9)
-    attachButtonTooltip(
-        viBreakdownOwn,
-        (L and L["TT_VI_BREAKDOWN_TITLE"]) or "Show Craft Steps",
-        (L and L["TT_VI_BREAKDOWN_BODY"]) or "Show the materials and intermediate crafts behind the selected estimate."
-    )
-
-    local rankLbl
-    local function RefreshVIBreakdownToggle()
-        local opts = getOpts()
-        local viEnabled = GAM.IsVerticalIntegrationEnabled(opts)
-        local showBreakdown = opts.showVIBreakdown and true or false
-        viBreakdownOwn:SetChecked(viEnabled and showBreakdown)
-        viBreakdownOwn:SetEnabled(viEnabled)
-        -- The VI breakdown surface was repurposed as the Craft Queue; keep the
-        -- toggle hidden until it has a new home.
-        viBreakdownOwn:Hide()
-        viBreakdownLbl:Hide()
-        viBreakdownLbl:SetTextColor(
-            labelColor[1],
-            labelColor[2],
-            labelColor[3],
-            viEnabled and (labelColor[4] or 1) or 0.55
-        )
-        if rankLbl and layoutMode ~= "comfortable" then
-            rankLbl:ClearAllPoints()
-            rankLbl:SetPoint("TOPLEFT", panel, "TOPLEFT", LP, viEnabled and -224 or -192)
-        end
-    end
-
     local RefreshVisiblePanels
-    rankLbl = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    local rankLbl = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     rankLbl:SetText((L and L["V2_MATERIAL_RANK"]) or "Material Rank")
     rankLbl:SetTextColor(gold[1], gold[2], gold[3])
     applyFontSize(rankLbl, 11)
@@ -615,42 +590,23 @@ function LeftPanelUI.Build(args)
         RefreshRankDropdown()
         RefreshGearPlan()
         refreshVisibleDetail()
-        RefreshVIBreakdownToggle()
         refreshComfortableSummary()
     end
     panel.refreshVisiblePanels = RefreshVisiblePanels
 
     leftPanelChecks.viOwn = viOwn
-    leftPanelChecks.viBreakdownOwn = viBreakdownOwn
 
     viOwn:SetScript("OnClick", function(self)
         local opts = getOpts()
         C_Timer.After(0, function()
             -- toggle all derivation paths atomically: all on or all off
             local newState = not GAM.IsVerticalIntegrationEnabled(opts)
-            opts.pigmentCostSource = newState and "mill" or "ah"
-            opts.boltCostSource    = newState and "craft" or "ah"
-            opts.ingotCostSource   = newState and "craft" or "ah"
+            GAM.SetVerticalIntegration(opts, newState)
             viOwn:SetChecked(newState)
-            if not newState then
-                hideBreakdownWindow()
-            end
-            RefreshVIBreakdownToggle()
             RefreshVisiblePanels()
         end)
     end)
 
-    viBreakdownOwn:SetScript("OnClick", function(self)
-        local showBreakdown = self:GetChecked() and true or false
-        setOption("showVIBreakdown", showBreakdown)
-        if not showBreakdown then
-            hideBreakdownWindow()
-        end
-        RefreshVIBreakdownToggle()
-        refreshVisibleDetail()
-    end)
-
-    RefreshVIBreakdownToggle()
     RefreshGearPlan()
 
     local scanBtnLeft = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
@@ -753,18 +709,18 @@ function LeftPanelUI.Build(args)
         selectedShoppingBtn,
         (GAM.L and GAM.L["TT_AUCTIONATOR_LIST_TITLE"]) or "Auctionator Shopping List",
         (GAM.L and GAM.L["TT_AUCTIONATOR_LIST_BODY"])
-            or "Creates an Auctionator shopping list with the selected strategy's materials and keeps it updated as your bags change. Buy from it in Auctionator's Shopping tab at the Auction House. Click again to stop updating it. Needs Auctionator.\n\nFor your Craft Queue's materials, use Quick Buy."
+            or "Creates an Auctionator shopping list with the selected strategy's materials and keeps it updated as your bags change. Buy from it in Auctionator's Shopping tab at the Auction House. Click again to stop updating it. Needs Auctionator.\n\nFor your Queue's materials, use Quick Buy."
     )
     attachButtonTooltip(
         debugLogBtn,
         (GAM.L and GAM.L["BTN_DEBUG_LOG"]) or "Debug Log",
         (GAM.L and GAM.L["TT_DEBUG_LOG_BODY"])
-            or "GAM's log and Troubleshooting checks (/gam log). Copy it when asking for help on Discord."
+            or "GAF's log and Troubleshooting checks (/gaf log). Copy it when asking for help on Discord."
     )
     attachButtonTooltip(
         quickBuyBtn,
         (L and L["TT_QUICK_BUY_TITLE"]) or "Quick Buy",
-        (L and L["TT_QUICK_BUY_BODY"]) or "Purchase the current GAM shopping list one commodity at a time using live Auction House quotes."
+        (L and L["TT_QUICK_BUY_BODY"]) or "Purchase the current GAF shopping list one commodity at a time using live Auction House quotes."
     )
     attachButtonTooltip(
         selectedCraftSimBtn,
@@ -801,31 +757,28 @@ function LeftPanelUI.Build(args)
         applyFontSize(professionLabel, 11)
         ddProf:ClearAllPoints()
         ddProf:SetPoint("TOPLEFT", panel, "TOPLEFT", 100, -8)
-        ddProf:SetSize(250, 28)
+        ddProf:SetSize(200, 28)
         profMenu:ClearAllPoints()
         profMenu:SetPoint("TOPLEFT", ddProf, "BOTTOMLEFT", 0, -2)
         profMenu:SetWidth(280)
 
-        scanBtnLeft:ClearAllPoints()
-        scanBtnLeft:SetPoint("LEFT", ddProf, "RIGHT", 8, 0)
-        scanBtnLeft:SetSize(158, 28)
+        -- Tools and, in a wide window, Scan sit in the title bar so every tab has them.
         scanBtnLeft:SetText("Scan prices")
-
+        moreToolsBtn:SetParent(windowFrame)
         moreToolsBtn:ClearAllPoints()
-        moreToolsBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -12, -8)
-        moreToolsBtn:SetSize(118, 28)
+        moreToolsBtn:SetPoint("RIGHT", headerAnchor, "LEFT", -6, 0)
+        moreToolsBtn:SetSize(76, 24)
         moreToolsBtn:SetText("Tools  v")
 
         local scanMenuBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-        scanMenuBtn:SetSize(28, 28)
-        scanMenuBtn:SetPoint("LEFT", scanBtnLeft, "RIGHT", 1, 0)
+        scanMenuBtn:SetSize(22, 24)
         scanMenuBtn:SetText("v")
         styleButton(scanMenuBtn, true)
         attachButtonTooltip(scanMenuBtn, "Scan options", "Choose a price scan to start. Your profession selection stays unchanged.")
-        local scanMenu = CreateFrame("Frame", nil, panel, "BackdropTemplate")
+        local scanMenu = CreateFrame("Frame", nil, scanMenuBtn, "BackdropTemplate")
         panel.scanMenu = scanMenu
         panel.scanMenuBtn = scanMenuBtn
-        scanMenu:SetPoint("TOPLEFT", scanBtnLeft, "BOTTOMLEFT", 0, -2)
+        scanMenu:SetPoint("TOPRIGHT", scanMenuBtn, "BOTTOMRIGHT", 0, -2)
         scanMenu:SetSize(220, 112)
         scanMenu:SetFrameStrata("DIALOG")
         scanMenu:SetFrameLevel(panel:GetFrameLevel() + 20)
@@ -893,7 +846,7 @@ function LeftPanelUI.Build(args)
 
         -- Addon-owned menus close on Escape and outside mouse-down, without
         -- consuming the click or using Blizzard's shared dropdown frames.
-        for _, pair in ipairs({{profMenu, ddProf}, {scanMenu, scanMenuBtn, scanBtnLeft}}) do
+        for _, pair in ipairs({{profMenu, ddProf}, {scanMenu, scanMenuBtn, scanBtnLeft}, {toolsMenu, moreToolsBtn}}) do
             local menu = pair[1]
             menu:EnableKeyboard(true)
             menu:SetPropagateKeyboardInput(true)
@@ -912,8 +865,8 @@ function LeftPanelUI.Build(args)
         end
 
         local optionsBtn = CreateFrame("Button", nil, panel)
-        optionsBtn:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -68)
-        optionsBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -68)
+        optionsBtn:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -42)
+        optionsBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -42)
         optionsBtn:SetHeight(28)
         local optionsText = optionsBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         optionsText:SetPoint("LEFT", optionsBtn, "LEFT", 2, 0)
@@ -930,7 +883,7 @@ function LeftPanelUI.Build(args)
 
         local favoritesOnly = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
         favoritesOnly:SetSize(24, 24)
-        favoritesOnly:SetPoint("TOPLEFT", ddProf, "BOTTOMLEFT", 0, -3)
+        favoritesOnly:SetPoint("LEFT", ddProf, "RIGHT", 6, 0)
         favoritesOnly:SetChecked(getOpts().favoritesOnly == true)
         local favoritesLabel = favoritesOnly:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         favoritesLabel:SetPoint("LEFT", favoritesOnly, "RIGHT", 2, 0)
@@ -945,8 +898,8 @@ function LeftPanelUI.Build(args)
         panel.favoritesOnly = favoritesOnly
         favoritesOnly:HookScript("OnHide", function() profMenu:Hide() end)
         scanBtnLeft:HookScript("OnHide", function() scanMenu:Hide() end)
-        -- Move the existing controls into the mini list header so both modes
-        -- share the selection, menu behavior, and favorites setting.
+        -- A narrow window (host: its list header) has no toolbar and little title bar:
+        -- the filters and Scan move into the list header. Without a host they go back.
         panel.setMiniFilters = function(host)
             local mini = host ~= nil
             if mini ~= miniFilters then
@@ -956,42 +909,30 @@ function LeftPanelUI.Build(args)
                 ddProf:SetParent(host or panel)
                 ddProf:ClearAllPoints()
                 ddProf:SetPoint("TOPLEFT", host or panel, "TOPLEFT", mini and 8 or 100, mini and -4 or -8)
-                ddProf:SetSize(250, mini and 24 or 28)
+                ddProf:SetSize(200, mini and 24 or 28)
                 profMenu:SetParent(mini and ddProf or panel)
                 favoritesOnly:SetParent(host or panel)
-                favoritesOnly:ClearAllPoints()
-                if mini then
-                    favoritesOnly:SetPoint("LEFT", ddProf, "RIGHT", 6, 0)
-                else
-                    favoritesOnly:SetPoint("TOPLEFT", ddProf, "BOTTOMLEFT", 0, -3)
-                end
-                scanBtnLeft:SetParent(host or panel)
-                scanMenuBtn:SetParent(host or panel)
-                scanMenu:SetParent(mini and scanMenuBtn or panel)
-                scanBtnLeft:ClearAllPoints()
+                scanBtnLeft:SetParent(host or windowFrame)
+                scanBtnLeft:SetSize(mini and 90 or 112, 24)
+                scanMenuBtn:SetParent(host or windowFrame)
                 scanMenuBtn:ClearAllPoints()
-                scanMenu:ClearAllPoints()
-                scanBtnLeft:SetSize(mini and 90 or 158, mini and 24 or 28)
-                scanMenuBtn:SetSize(mini and 22 or 28, mini and 24 or 28)
                 if mini then
                     scanMenuBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", -8, -4)
-                    scanBtnLeft:SetPoint("RIGHT", scanMenuBtn, "LEFT", -1, 0)
-                    scanMenu:SetPoint("TOPRIGHT", scanMenuBtn, "BOTTOMRIGHT", 0, -2)
                 else
-                    scanBtnLeft:SetPoint("LEFT", ddProf, "RIGHT", 8, 0)
-                    scanMenuBtn:SetPoint("LEFT", scanBtnLeft, "RIGHT", 1, 0)
-                    scanMenu:SetPoint("TOPLEFT", scanBtnLeft, "BOTTOMLEFT", 0, -2)
+                    scanMenuBtn:SetPoint("RIGHT", moreToolsBtn, "LEFT", -6, 0)
                 end
             end
             if mini then ddProf:SetWidth(math.max(110, math.min(190, host:GetWidth() - 258))) end
             favoritesOnly:SetChecked(getOpts().favoritesOnly == true)
             UpdateProfDDText()
         end
+        scanBtnLeft:ClearAllPoints()
+        scanBtnLeft:SetPoint("RIGHT", scanMenuBtn, "LEFT", -1, 0)
 
         local workflowHint = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         panel.scanScopeText = workflowHint
-        workflowHint:SetPoint("TOPLEFT", panel, "TOPLEFT", 270, -45)
-        workflowHint:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -12, -45)
+        workflowHint:SetPoint("LEFT", favoritesLabel, "RIGHT", 14, 0)
+        workflowHint:SetPoint("RIGHT", panel, "RIGHT", -12, 0)
         workflowHint:SetJustifyH("LEFT")
         workflowHint:SetWordWrap(false)
         workflowHint:SetTextColor(unpack(labelColor))
@@ -1067,7 +1008,7 @@ function LeftPanelUI.Build(args)
         -- Same heading-over-control pattern as the other settings columns.
         -- Forever: Intermediates first, then the active Auction House market.
         local viHeading = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        viHeading:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -108)
+        viHeading:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -82)
         viHeading:SetText(Lx("V2_VI_HEADING", "Intermediates"))
         viHeading:SetTextColor(gold[1], gold[2], gold[3])
         applyFontSize(viHeading, 11)
@@ -1077,13 +1018,9 @@ function LeftPanelUI.Build(args)
         viLbl:SetText(Lx("V2_VI_SHORT", "Craft them myself"))
         viLbl:SetWidth(170)
         viOwn:SetHitRectInsets(0, -170, 0, 0)
-        viBreakdownOwn:ClearAllPoints()
-        viBreakdownOwn:SetPoint("TOPLEFT", viOwn, "BOTTOMLEFT", 0, 2)
-        viBreakdownLbl:SetWidth(200)
-        viBreakdownOwn:SetHitRectInsets(0, -200, 0, 0)
 
         local marketHeading = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        marketHeading:SetPoint("TOPLEFT", panel, "TOPLEFT", 260, -108)
+        marketHeading:SetPoint("TOPLEFT", panel, "TOPLEFT", 260, -82)
         marketHeading:SetText(Lx("V2_MARKET_HEADING", "Auction House"))
         marketHeading:SetTextColor(gold[1], gold[2], gold[3])
         applyFontSize(marketHeading, 11)
@@ -1098,22 +1035,42 @@ function LeftPanelUI.Build(args)
             return string.format(Lx("UI_MARKET_VALUE", "%s, %d%% cut"), market, math.floor(cut * 100 + 0.5))
         end
 
+        toolsMenu:SetParent(moreToolsBtn)
+        toolsMenu:SetFrameStrata("DIALOG")
+        toolsMenu:SetFrameLevel(moreToolsBtn:GetFrameLevel() + 20)
         toolsMenu:ClearAllPoints()
         toolsMenu:SetPoint("TOPRIGHT", moreToolsBtn, "BOTTOMRIGHT", 0, -2)
-        toolsMenu:SetSize(286, 83)
-        local toolButtons = {
-            { selectedShoppingBtn, 1, 1 }, { quickBuyBtn, 2, 1 },
-            { cooldownsBtn, 1, 2 }, { btnARP, 2, 2 },
-            { debugLogBtn, 1, 3 }, { levelingBtn, 2, 3 },
-        }
-        for _, entry in ipairs(toolButtons) do
-            entry[1]:SetParent(toolsMenu)
-            entry[1]:Show()
-            entry[1]:ClearAllPoints()
-            entry[1]:SetPoint("TOPLEFT", toolsMenu, "TOPLEFT",
-                entry[2] == 1 and 2 or 144, -2 - ((entry[3] - 1) * 27))
-            entry[1]:SetSize(138, 24)
+        local function PageButton(title, tab)
+            local button = MakeToolsButton(L[title], 1, 1, function() GAM.UI.MainWindow.OpenWorkspace(tab) end)
+            styleButton(button, false)
+            return button
         end
+        local toolGroups = {
+            { title = "TOOLS_PLANNING", buttons = {
+                PageButton("RL_TITLE", "learn"), levelingBtn,
+                PageButton("CR_TITLE", "crates"), PageButton("WR_TITLE", "writs"),
+                PageButton("CM_TITLE", "camp"), cooldownsBtn,
+                PageButton("AM_TITLE", "sendmail"), PageButton("DE_TITLE", "disenchant") } },
+            { title = "TOOLS_UTILITIES", buttons = { quickBuyBtn, selectedShoppingBtn, btnARP, debugLogBtn } },
+        }
+        local COLUMN_WIDTH, ROW_HEIGHT, HEADING_HEIGHT = 142, 27, 20
+        local top = 4
+        for _, group in ipairs(toolGroups) do
+            local heading = toolsMenu:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            heading:SetPoint("TOPLEFT", toolsMenu, "TOPLEFT", 6, -top - 2)
+            heading:SetText(L[group.title])
+            heading:SetTextColor(gold[1], gold[2], gold[3])
+            applyFontSize(heading, 11)
+            top = top + HEADING_HEIGHT
+            for index, button in ipairs(group.buttons) do
+                local column, row = (index - 1) % 2, math.floor((index - 1) / 2)
+                button:ClearAllPoints()
+                button:SetPoint("TOPLEFT", toolsMenu, "TOPLEFT", 2 + column * COLUMN_WIDTH, -top - row * ROW_HEIGHT)
+                button:SetSize(COLUMN_WIDTH - 4, ROW_HEIGHT - 3)
+            end
+            top = top + math.ceil(#group.buttons / 2) * ROW_HEIGHT
+        end
+        toolsMenu:SetSize(2 * COLUMN_WIDTH + 2, top + 2)
         -- No CraftSim on Forever.
         selectedCraftSimBtn:Hide()
 
@@ -1138,9 +1095,6 @@ function LeftPanelUI.Build(args)
             }) do
                 widget:SetShown(shown)
             end
-            viBreakdownOwn:Hide()
-            viBreakdownLbl:Hide()
-            if shown then RefreshVIBreakdownToggle() end
             gearMenu:Hide()
             rankMenu:Hide()
             relayoutPanels()
@@ -1153,6 +1107,12 @@ function LeftPanelUI.Build(args)
                 or Lx("UI_SUMMARY_VI_OFF", "buy them")
             summary:SetText(string.format(Lx("UI_SETTINGS_SUMMARY_FOREVER", "AH: %s  |  Intermediates: %s"),
                 market, intermediates))
+        end
+
+        -- Settings has the same choice.
+        panel.refreshIntermediates = function()
+            viOwn:SetChecked(GAM.IsVerticalIntegrationEnabled(getOpts()))
+            refreshComfortableSummary()
         end
 
         optionsBtn:SetScript("OnClick", function()
@@ -1170,7 +1130,7 @@ function LeftPanelUI.Build(args)
             "Show or hide intermediate crafting and the Auction House market used for prices and the AH cut."
         )
         panel.getPreferredHeight = function()
-            return getOpts().craftingOptionsExpanded and 184 or 100
+            return getOpts().craftingOptionsExpanded and 158 or 84
         end
         panel.setCraftingOptionsExpanded = SetOptionsShown
         refreshComfortableSummary()

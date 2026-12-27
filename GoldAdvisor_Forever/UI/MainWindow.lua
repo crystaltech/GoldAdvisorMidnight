@@ -1,7 +1,7 @@
 -- GoldAdvisor_Forever/UI/MainWindow.lua
 -- Primary three-panel commodity planning window.
 -- Left (tools/scan), Center (strategy list), Right (inline detail).
--- Best Strategy hero card, collapsible panels, onboarding overlay.
+-- Best Strategy hero card, collapsible panels.
 -- Module: GAM.UI.MainWindow
 
 local ADDON_NAME, GAM = ...
@@ -16,7 +16,6 @@ local CARD_H       = 52
 local LIST_SECTION_H = 22
 local HDR_H        = 20
 local LIST_TOP_PAD = CARD_H + LIST_SECTION_H + HDR_H + 16   -- offset from center top to listHost
-local PANEL_TOGGLE_GAP = 10   -- px gap between left/right panels and center for collapse handles
 
 -- Color constants (module-local)
 local C_GR, C_GG, C_GB = 1.0, 0.82, 0.0        -- gold
@@ -75,80 +74,26 @@ local function IsComfortableLayout()
     return GAM.C and GAM.C.USE_COMFORTABLE_UI
 end
 
-local function GetLayoutSpec()
-    local theme = GetThemeDef()
-    local C = GAM.C
-    if IsComfortableLayout() then
-        return {
-            key = "comfortable",
-            windowWidth = 1120,
-            windowHeight = 720,
-            minWidth = 1000,
-            minHeight = 560,
-            maxWidth = 1500,
-            maxHeight = 980,
-            leftWidth = 1092,
-            rightWidth = 460,
-            toolbarCollapsedHeight = 116,
-            toolbarExpandedHeight = 184,
-            rightRatio = 0.47,
-            cardGap = 10,
-            outerPadding = 0,
-            guideHeight = 0,
-            compactPadding = 0,
-            maxVisibleRows = 60,
-            listHeaderTop = 38,
-            scrollBarTop = 66,
-            panelGap = 10,
-        }
-    end
-    if theme and theme.layout and IsSoftThemeLayout() then
-        return {
-            key = "soft",
-            windowWidth = theme.layout.windowWidth,
-            windowHeight = theme.layout.windowHeight,
-            leftWidth = theme.layout.toolsWidth,
-            rightWidth = theme.layout.detailWidth,
-            cardGap = theme.layout.cardGap,
-            outerPadding = theme.layout.outerPadding,
-            guideHeight = theme.layout.guideHeight,
-            compactPadding = theme.layout.compactPadding or theme.layout.outerPadding,
-            maxVisibleRows = theme.layout.maxVisibleRows or VISIBLE_ROWS,
-            listHeaderTop = theme.layout.listHeaderTop or 34,
-            scrollBarTop = (theme.layout.listHeaderTop or 34) + HDR_H + 8,
-            panelGap = theme.panelGap or PANEL_TOGGLE_GAP,
-            cardInsets = theme.paperCard and theme.paperCard.contentInsets,
-        }
-    end
-    return {
-        key = "classic",
-        windowWidth = C.MAIN_WIN_W,
-        windowHeight = C.MAIN_WIN_H,
-        leftWidth = C.LEFT_PANEL_W,
-        rightWidth = C.RIGHT_PANEL_W,
-        cardGap = 0,
-        outerPadding = 0,
-        guideHeight = CARD_H,
-        compactPadding = 0,
-        maxVisibleRows = VISIBLE_ROWS,
-        listHeaderTop = CARD_H + LIST_SECTION_H + 12,
-        scrollBarTop = LIST_TOP_PAD + 4,
-        panelGap = (theme and theme.panelGap) or PANEL_TOGGLE_GAP,
-    }
-end
-
-local function GetPanelToggleGap()
-    return GetLayoutSpec().panelGap or PANEL_TOGGLE_GAP
-end
-
-local function GetCardContentWidth(cardWidth)
-    local layout = GetLayoutSpec()
-    if layout.key ~= "soft" then
-        return cardWidth
-    end
-    local insets = layout.cardInsets or {}
-    return cardWidth - (insets.left or 0) - (insets.right or 0)
-end
+-- Below WIDE_MIN_WIDTH the list and the details no longer fit side by side, so the
+-- Strats tab shows one at a time.
+local WIDE_MIN_WIDTH = 960
+local LAYOUT = {
+    key = "comfortable",
+    windowWidth = 1120,
+    windowHeight = 720,
+    narrowWidth = 488,
+    narrowHeight = 620,
+    minWidth = 440,
+    minHeight = 360,
+    maxWidth = 1500,
+    maxHeight = 980,
+    toolbarWidth = 1092,
+    detailWidth = 460,
+    guideHeight = 0,
+    maxVisibleRows = 60,
+    listHeaderTop = 38,
+    scrollBarTop = 66,
+}
 
 local SetBackdropColors = Common.SetBackdropColors
 local AttachButtonTooltip = Common.AttachButtonTooltip
@@ -158,7 +103,6 @@ local GetFormulaProfiles = Common.GetFormulaProfiles
 
 local function NewThemeRefs()
     return {
-        collapseButtons = {},
         reagentRowBgs = {},
         outputRowBgs = {},
         shells = {},
@@ -175,7 +119,6 @@ local function NewThemeRefs()
         bestCardBanner = nil,
         bestCardRuleLeft = nil,
         bestCardRuleRight = nil,
-        softBoard = nil,
         leftRule = nil,
         titleRule = nil,
         headerSep = nil,
@@ -190,10 +133,8 @@ end
 -- ===== Module state =====
 local frame
 local dividerContainer, leftPanel, centerPanel, rightPanel, statusBarFrame
-local guidePanel, listPanel, softBoard
 local leftPanelShell, centerPanelShell, rightPanelShell, statusBarShell
-local guidePanelShell, listPanelShell
-local bestStratCard, onboardingOverlay, listHost
+local bestStratCard, listHost
 local colHeaderBtns = {}
 local rowFrames     = {}
 local filteredList  = {}
@@ -206,18 +147,18 @@ local filterMode       = "mine"
 local filterProfSingleSet = {}   -- explicit checked professions; selected mode keeps empty empty
 local sortKey       = "roi"
 local sortAsc       = true
+local shownSortKeys = {}   -- the columns the list shows now; Mini mode leaves some out
 local scanning      = false
 local scanBtnLeft, scanBtnStatus
 local rpDetail      = {}   -- inline right-panel detail widget refs
 local workspace
 local suppressScrollCallback = false
-local selectedCraftSimBtn, selectedVIBreakdownBtn, selectedShoppingBtn, selectedScanBtn
+local selectedCraftSimBtn, selectedShoppingBtn, selectedScanBtn
 local themeRefs = NewThemeRefs()
 local discordPopup
 local leftPanelChecks = {}  -- refs for left-panel cost source checkboxes
-local compactBtn      = nil -- compact mode toggle button ref
-local compactActive   = false -- tracks whether compact mode layout is currently applied
-local fullWindowGeometry = nil
+local compactBtn      = nil -- switches between the narrow and the wide window size
+local compactActive   = false -- the window is narrow: list and details take turns
 local resizeGrip = nil
 local suppressFrameRelayout = false
 local StatsStamp -- defined with the scan helpers below
@@ -234,12 +175,10 @@ local scrollBarTopOffset = LIST_TOP_PAD + 4
 local columnHeaderTopOffset = CARD_H + LIST_SECTION_H + 12
 local currentRowWidth = 0
 local STRAT_ICON_W    = 20   -- left gutter for star icon
-local UpdateCollapseButtonAnchors
 local RebuildList
 local RefreshBestStratCard
 local RelayoutPanels
-local ToggleCompactMode
-local RefreshCompactButtonEnabledState
+local ToggleWindowSize
 local RefreshScanButtonLabels
 local ScanVisibleFavoriteStrats
 local ShowInlineDetail
@@ -439,10 +378,19 @@ local function RememberWindowState(isOpen)
     SetOption("lastAHWindowOpen", isOpen and true or false)
 end
 
-local function CaptureFullWindowGeometry()
-    if not frame or compactActive then return end
+local function IsNarrowWindow()
+    return frame:GetWidth() < WIDE_MIN_WIDTH
+end
+
+-- Each size keeps its own place and dimensions, so switching returns to the last one used.
+local function GeometryKey(narrow)
+    return narrow and "mainDetailSize" or "mainWindowGeometry"
+end
+
+local function SaveWindowGeometry()
+    if not frame then return end
     local point, _, relativePoint, x, y = frame:GetPoint(1)
-    fullWindowGeometry = {
+    GetOpts()[GeometryKey(IsNarrowWindow())] = {
         point = point or "CENTER",
         relativePoint = relativePoint or point or "CENTER",
         x = x or 0,
@@ -450,36 +398,42 @@ local function CaptureFullWindowGeometry()
         width = frame:GetWidth(),
         height = frame:GetHeight(),
     }
-    GetOpts().mainWindowGeometry = fullWindowGeometry
 end
 
-local function RestoreFullWindowGeometry(layout)
-    local saved = fullWindowGeometry or GetOpts().mainWindowGeometry
-    if type(saved) ~= "table" then saved = nil end
-    local function Finite(value, fallback)
-        value = tonumber(value)
-        if not value or value ~= value or math.abs(value) == math.huge then return fallback end
-        return value
-    end
-    local width = Finite(saved and saved.width, layout.windowWidth)
-    local height = Finite(saved and saved.height, layout.windowHeight)
-    width = math.max(layout.minWidth or width, math.min(layout.maxWidth or width, width))
-    height = math.max(layout.minHeight or height, math.min(layout.maxHeight or height, height))
-    suppressFrameRelayout = true
-    frame:SetSize(width, height)
+local function FiniteNumber(value, fallback)
+    value = tonumber(value)
+    if not value or value ~= value or math.abs(value) == math.huge then return fallback end
+    return value
+end
+
+local function SavedWindowSize(narrow)
+    local saved = GetOpts()[GeometryKey(narrow)]
+    if type(saved) ~= "table" then saved = {} end
+    local width = FiniteNumber(saved.width, narrow and LAYOUT.narrowWidth or LAYOUT.windowWidth)
+    local height = FiniteNumber(saved.height, narrow and LAYOUT.narrowHeight or LAYOUT.windowHeight)
+    local minWidth = narrow and LAYOUT.minWidth or WIDE_MIN_WIDTH
+    local maxWidth = narrow and WIDE_MIN_WIDTH - 1 or LAYOUT.maxWidth
+    return math.max(minWidth, math.min(maxWidth, width)),
+        math.max(LAYOUT.minHeight, math.min(LAYOUT.maxHeight, height))
+end
+
+local function RestoreWindowGeometry()
+    local opts = GetOpts()
+    local narrow = opts.compactMode == true
+    frame:SetSize(SavedWindowSize(narrow))
     frame:ClearAllPoints()
-    if saved then
-        local anchors = { TOPLEFT = true, TOP = true, TOPRIGHT = true,
-            LEFT = true, CENTER = true, RIGHT = true,
-            BOTTOMLEFT = true, BOTTOM = true, BOTTOMRIGHT = true }
-        local point = anchors[saved.point] and saved.point or "CENTER"
-        local relativePoint = anchors[saved.relativePoint] and saved.relativePoint or point
-        frame:SetPoint(point, UIParent, relativePoint,
-            Finite(saved.x, 0), Finite(saved.y, 0))
+    -- Narrow sizes saved before 0.2.0 have no position; use the wide window's.
+    local saved = opts[GeometryKey(narrow)]
+    if type(saved) ~= "table" or not saved.point then saved = opts.mainWindowGeometry end
+    local anchors = { TOPLEFT = true, TOP = true, TOPRIGHT = true,
+        LEFT = true, CENTER = true, RIGHT = true,
+        BOTTOMLEFT = true, BOTTOM = true, BOTTOMRIGHT = true }
+    if type(saved) == "table" and anchors[saved.point] then
+        frame:SetPoint(saved.point, UIParent, anchors[saved.relativePoint] and saved.relativePoint or saved.point,
+            FiniteNumber(saved.x, 0), FiniteNumber(saved.y, 0))
     else
         frame:SetPoint("CENTER", UIParent, "CENTER")
     end
-    suppressFrameRelayout = false
 end
 
 local function ApplyTheme()
@@ -493,10 +447,6 @@ local function ApplyTheme()
     if theme.frame then
         frame:SetBackdrop(theme.frame.backdrop)
         SetBackdropColors(frame, theme.frame.bgColor, theme.frame.borderColor)
-    end
-    if themeRefs.softBoard and theme.board then
-        themeRefs.softBoard:SetBackdrop(theme.board.backdrop)
-        SetBackdropColors(themeRefs.softBoard, theme.board.bgColor, theme.board.borderColor)
     end
     if themeRefs.headerBg then
         themeRefs.headerBg:SetColorTexture(theme.headerBackdrop[1], theme.headerBackdrop[2], theme.headerBackdrop[3], theme.headerBackdrop[4])
@@ -685,9 +635,6 @@ local function ApplyTheme()
         ApplyDetailRowColors(rpDetail.outputRows)
     end
 
-    for _, btn in ipairs(themeRefs.collapseButtons) do
-        SetBackdropColors(btn, theme.collapseBackdrop, theme.collapseBorder)
-    end
     if rpDetail.reagentHeaderBg then
         rpDetail.reagentHeaderBg:SetColorTexture(theme.sectionHeader[1], theme.sectionHeader[2], theme.sectionHeader[3], theme.sectionHeader[4])
     end
@@ -871,7 +818,7 @@ local function BuildFrameHeader(L, HDR_PX)
 
         local contextFS = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         contextFS:SetPoint("LEFT", modeFS, "RIGHT", 12, 0)
-        contextFS:SetText(string.format("%s - %s", UnitName("player") or "-", GetRealmName() or "-"))
+        contextFS:SetText(GAM.Stock.CharacterName() or "")
         contextFS:SetTextColor(0.68, 0.68, 0.68, 1)
         ApplyFontSize(contextFS, 11)
         ApplyTextShadow(contextFS, 0.75)
@@ -900,12 +847,11 @@ local function BuildFrameHeader(L, HDR_PX)
     cBtnLbl:SetAllPoints()
     cBtnLbl:SetJustifyH("CENTER")
     cBtnLbl:SetText(comfortable and (GAM.L and GAM.L["UI_MINI"] or "Mini") or ((L and L["BTN_COMPACT_DETAIL"]) or "DETAIL"))
-    cBtnLbl:SetTextColor(C_GR * 0.4, C_GG * 0.4, C_GB * 0.4)
     ApplyFontSize(cBtnLbl, 11)
     ApplyTextShadow(cBtnLbl)
+    compactBtn:SetFontString(cBtnLbl)   -- colored by the theme, like every button
     compactBtn.labelFS = cBtnLbl
-    compactBtn:Disable()
-    compactBtn:SetScript("OnClick", ToggleCompactMode)
+    compactBtn:SetScript("OnClick", ToggleWindowSize)
     AttachButtonTooltip(compactBtn,
         comfortable and (GAM.L and GAM.L["UI_MINI_MODE_TITLE"] or "Mini mode") or ((L and L["TT_BTN_COMPACT_TITLE"]) or "Compact Mode"),
         comfortable and (GAM.L and GAM.L["UI_MINI_MODE_BODY"] or "Browse strategies, details, crafting and shopping in one small window.")
@@ -913,7 +859,7 @@ local function BuildFrameHeader(L, HDR_PX)
     if comfortable and Common.StyleComfortableButton then
         Common.StyleComfortableButton(compactBtn, false)
     end
-    -- Settings had no button in the window (only /gam settings or the
+    -- Settings had no button in the window (only /gaf settings or the
     -- minimap icon), though the guide sends players there.
     local settingsBtn = CreateFrame("Button", nil, frame)
     settingsBtn:SetSize(22, 22); settingsBtn:SetPoint("RIGHT", compactBtn, "LEFT", -6, 0)
@@ -923,17 +869,8 @@ local function BuildFrameHeader(L, HDR_PX)
         if GAM.Settings and GAM.Settings.OpenPanel then GAM.Settings.OpenPanel() end
     end)
     AttachButtonTooltip(settingsBtn, (GAM.L and GAM.L["TT_SETTINGS_TITLE"]) or "Settings",
-        (GAM.L and GAM.L["TT_SETTINGS_BODY"]) or "Open GAM's settings (/gam settings).")
+        (GAM.L and GAM.L["TT_SETTINGS_BODY"]) or "Open GAF's settings (/gaf settings).")
     frame.settingsButton = settingsBtn
-    local paneButton = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    paneButton:SetSize(80, 24); paneButton:SetPoint("RIGHT", settingsBtn, "LEFT", -6, 0)
-    paneButton:SetText((GAM.L and GAM.L["UI_HIDE_PANE"] or "Hide pane"))
-    paneButton:SetScript("OnClick", function()
-        if not workspace then return end
-        if workspace:IsOpen() then workspace:Close() else workspace:Select(workspace:GetTab()) end
-    end)
-    if Common.StyleComfortableButton then Common.StyleComfortableButton(paneButton, false) end
-    frame.workspaceToggle = paneButton
 end
 
 local function BuildStatusAndTicker(L, C, SB_H)
@@ -980,21 +917,17 @@ local function BuildStatusAndTicker(L, C, SB_H)
         ApplyFontSize(footerMeta, 10)
         ApplyTextShadow(footerMeta, 0.65)
         frame.footerMeta = footerMeta
-        progBar:ClearAllPoints()
-        progBar:SetPoint("LEFT", statusBarFrame, "LEFT", 118, 0)
-        progBar:SetPoint("RIGHT", footerMeta, "LEFT", -12, 0)
-        progBar:SetHeight(15)
     end
 
     scanBtnStatus = CreateFrame("Button", nil, statusBarFrame, "UIPanelButtonTemplate")
     scanBtnStatus:SetSize(82, 22)
     scanBtnStatus:SetText(L["BTN_SCAN_ALL"])
     scanBtnStatus:SetPoint("RIGHT", statusBarFrame, "RIGHT", -2, 0)
-    scanBtnStatus:SetScript("OnClick", DoScan)
+    scanBtnStatus:SetScript("OnClick", function() MainWindow.ScanWithModifiers() end)
     scanBtnStatus:Hide()
     if frame.footerMeta then
         scanBtnStatus:ClearAllPoints()
-        scanBtnStatus:SetPoint("RIGHT", frame.footerMeta, "LEFT", -12, 0)
+        scanBtnStatus:SetPoint("RIGHT", statusBarFrame, "RIGHT", -22, 0)   -- clear of the resize grip
     end
     progBar:ClearAllPoints()
     progBar:SetPoint("LEFT", statusBarFrame, "LEFT", 118, 0)
@@ -1025,7 +958,7 @@ local function BuildStatusAndTicker(L, C, SB_H)
     tickerFS:SetJustifyH("CENTER")
     tickerFS:SetWordWrap(false)
     tickerFS:SetText(
-        "\124cffffcc00[" .. (GAM.C.ADDON_DISPLAY_NAME or "Gold Advisor Midnight") .. "]\124r" ..
+        "\124cffffcc00[" .. (GAM.C.ADDON_DISPLAY_NAME or "Gold Advisor Forever") .. "]\124r" ..
         SEP .. "For support and community:" ..
         SEP .. "\124cff7289daDiscord:\124r  " .. DISCORD_INVITE_CODE ..
         SEP .. "\124cff666666v" .. (GAM.version or "?") .. "\124r"
@@ -1061,7 +994,6 @@ local function FinalizeBuildOnShow(sb)
     frame:SetScript("OnShow", function()
         local opts = GetOpts()
         ApplyTheme()
-        UpdateCollapseButtonAnchors()
         RelayoutPanels()
         sb:ClearAllPoints()
         sb:SetPoint("TOPRIGHT",    centerPanel, "TOPRIGHT",    -6,  -scrollBarTopOffset)
@@ -1086,11 +1018,6 @@ local function FinalizeBuildOnShow(sb)
         if RefreshScanButtonLabels then
             RefreshScanButtonLabels()
         end
-        RefreshCompactButtonEnabledState()
-        if not opts.hasSeenOnboarding then
-            opts.hasSeenOnboarding = true
-            onboardingOverlay:Hide()
-        end
     end)
 end
 
@@ -1101,7 +1028,7 @@ local function SafeBuildSection(label, fn)
     end)
     if not ok then
         local L = GetL()
-        print("|cffff8800[GAM]|r " .. string.format(
+        print("|cffff8800[GAF]|r " .. string.format(
             L["MSG_UI_BUILD_FAILED"] or "%s failed while building the UI.", tostring(label)))
         if err and err ~= "" then
             print(err)
@@ -1204,8 +1131,14 @@ local function ItemRowEnter(self)
             GameTooltip:AddLine(string.format((L and L["TT_ROW_UNIT_SELL_PRICE"]) or "Unit Sell Price: %s", tt.unitPrice and GAM.Pricing.FormatPrice(tt.unitPrice) or "|cffff8800—|r"), 1, 0.82, 0)
             GameTooltip:AddLine(string.format((L and L["TT_ROW_EXPECTED_OUTPUT"]) or "Expected Output: %s", FormatExpectedOutputTooltip(tt.expectedQty, tt.expectedQtyRaw)), 1, 0.82, 0)
             GameTooltip:AddLine(string.format((L and L["TT_ROW_TOTAL_NET_REVENUE"]) or "Total Net Revenue: %s", tt.netRevenue and GAM.Pricing.FormatPrice(tt.netRevenue) or "|cff888888—|r"), 1, 0.82, 0)
+            local saleNote = GAM.Pricing.ExpectedSaleNote(tt)
+            if saleNote then GameTooltip:AddLine(saleNote, 1, 0.82, 0, true) end
+            if tt.vendorPrice then
+                GameTooltip:AddLine(string.format(L["TT_ROW_VENDOR_PAYS_MORE"], GAM.Pricing.FormatPrice(tt.vendorPrice)), 1, 0.67, 0.2, true)
+            end
             GameTooltip:AddLine((L and L["TT_ROW_NET_NOTE"]) or "Net is the total expected sale value for this craft plan, not the price of one item.", 1, 0.82, 0, true)
         end
+        for _, line in ipairs(GAM.OtherCharacters.TooltipLines(tt.itemID)) do GameTooltip:AddLine(line, 0.55, 0.8, 1) end
     end
     GameTooltip:Show()
 end
@@ -1229,7 +1162,7 @@ local DisableShoppingSync = shoppingIntegration.DisableSync
 
 local function SyncScanProgressFromEngine()
     local scan = GAM.AHScan
-    if not (scan and scan.IsScanning and scan.IsScanning()) then
+    if not (scan and (scan.IsScanning() or scan.IsPaused())) then
         return
     end
     local done, total = 0, 0
@@ -1255,7 +1188,7 @@ local function ScanSingleStrategy(strat, patchTag, callback)
     if not strat or not GAM.AHScan then return end
     if not GAM.ahOpen then
         local L = GetL()
-        print("|cffff8800[GAM]|r " .. (L and L["ERR_NO_AH"] or "Open the Auction House first."))
+        print("|cffff8800[GAF]|r " .. (L and L["ERR_NO_AH"] or "Open the Auction House first."))
         return
     end
     local pt = patchTag or GAM.C.DEFAULT_PATCH
@@ -1334,7 +1267,16 @@ local function ScanSingleStrategy(strat, patchTag, callback)
     StartQueuedScan()
 end
 
+-- Buttons say "Stop scan" while a scan runs and while it waits for the Auction House.
+local function StopActiveScan(alsoPaused)
+    local scan = GAM.AHScan
+    if not (scan.IsScanning() or (alsoPaused and scan.IsPaused())) then return false end
+    scan.StopScan()
+    return true
+end
+
 local function ScanSelectedStrategyAction(strat, patchTag, callback)
+    if StopActiveScan(true) then return end
     if IsShiftScanModifierActive() then
         ScanVisibleFavoriteStrats()
         return
@@ -1345,24 +1287,12 @@ local function ScanSelectedStrategyAction(strat, patchTag, callback)
     ScanSingleStrategy(strat, patchTag, callback)
 end
 
-UpdateCollapseButtonAnchors = function()
-    if not frame or not centerPanelShell then return end
-    local opts = GetOpts()
-    if frame.btnCollapseLeft then
-        frame.btnCollapseLeft.labelFS:SetText(opts.leftPanelCollapsed and ">" or "<")
-        frame.btnCollapseLeft:ClearAllPoints()
-        frame.btnCollapseLeft:SetPoint("RIGHT", centerPanelShell, "LEFT", 0, 0)
-    end
-    if frame.btnCollapseRight then
-        frame.btnCollapseRight.labelFS:SetText(opts.rightPanelCollapsed and "<" or ">")
-        frame.btnCollapseRight:ClearAllPoints()
-        frame.btnCollapseRight:SetPoint("LEFT", centerPanelShell, "RIGHT", 0, 0)
-    end
+local function GetVisibleListRows()
+    return Common.GetVisibleListRows(listHost, ROW_H, LAYOUT.maxVisibleRows)
 end
 
-local function GetVisibleListRows()
-    return Common.GetVisibleListRows(listHost, ROW_H, GetLayoutSpec().maxVisibleRows or VISIBLE_ROWS)
-end
+-- Ordered by a column that isn't shown, the list would look shuffled: use profit.
+local function ListSortKey() return shownSortKeys[sortKey] and sortKey or "profit" end
 
 RebuildList = function()
     local all = GAM.Importer.GetAllStrats(filterPatch)
@@ -1392,7 +1322,7 @@ RebuildList = function()
             local result = GetListMetric(strat)
             return GAM.TSMSaleRate and GAM.TSMSaleRate.ForOutputs(result and result.outputs)
         end,
-        sortKey = sortKey,
+        sortKey = ListSortKey(),
         sortAscending = sortAsc,
     })
     if selectedStratID then
@@ -1431,46 +1361,44 @@ local function ScanTargets(list)
 end
 
 -- ===== DoScan =====
-local function DoScan(selectedOverride, patchOverride, explicitMode)
+local function DoScan(explicitMode)
     local L = GetL()
-    if GAM.AHScan and GAM.AHScan.IsScanning and GAM.AHScan.IsScanning() then
-        GAM.AHScan.StopScan()
-        return
-    end
+    -- A named scope comes from a button or menu that offers a new scan while one is paused.
+    if StopActiveScan(not explicitMode) then return end
     if not GAM.ahOpen then
-        print("|cffff8800[GAM]|r " .. (L and L["ERR_NO_AH"] or "Open the Auction House first."))
+        print("|cffff8800[GAF]|r " .. (L and L["ERR_NO_AH"] or "Open the Auction House first."))
         return
     end
     local mode = explicitMode or Common.GetScanMode(IsControlKeyDown and IsControlKeyDown(),
         IsAltKeyDown and IsAltKeyDown(), IsShiftKeyDown and IsShiftKeyDown())
-    if mode ~= "list" and mode ~= "all" and mode ~= "favorites" and mode ~= "selected" then return end
     if mode == "selected" then
-        local target = (type(selectedOverride) == "table" and selectedOverride.id and selectedOverride) or (rpDetail and rpDetail.currentStrat)
+        local target = rpDetail.currentStrat
         if not target then
-            print("|cffff8800[GAM]|r Select a strategy before scanning it.")
+            print("|cffff8800[GAF]|r Select a strategy before scanning it.")
             return
         end
-        ScanSingleStrategy(target, patchOverride or rpDetail.currentPatch or filterPatch)
+        ScanSingleStrategy(target, rpDetail.currentPatch or filterPatch)
         return
     end
     local list = filteredList
     if mode == "all" then
         list = GAM.Importer.GetAllStrats(filterPatch) or {}
-    elseif mode == "favorites" then
+    elseif mode == "favorites" or mode == "mine" then
+        local mine = mode == "mine" and BuildPlayerProfessionSet()
         list = {}
         for _, strat in ipairs(GAM.Importer.GetAllStrats(filterPatch) or {}) do
-            if IsFavorite(strat.id) then list[#list + 1] = strat end
+            if mine and mine[strat.profession] or not mine and IsFavorite(strat.id) then list[#list + 1] = strat end
         end
     end
     local skipped
     list, skipped = ScanTargets(list)
     if skipped > 0 and #list == 0 then
-        print("|cffff8800[GAM]|r " .. (L and L["MSG_SCAN_ALL_UNLEARNED"]
+        print("|cffff8800[GAF]|r " .. (L and L["MSG_SCAN_ALL_UNLEARNED"]
             or "Every strategy in this scan scope is dimmed (not learned). Turn off Skip unlearned recipes in the scan menu to scan them."))
         return
     end
     if mode ~= "all" and #list == 0 then
-        print("|cffff8800[GAM]|r No strategies in this scan scope.")
+        print("|cffff8800[GAF]|r No strategies in this scan scope.")
         return
     end
     GAM.AHScan.ResetQueue()
@@ -1484,8 +1412,9 @@ local function DoScan(selectedOverride, patchOverride, explicitMode)
 end
 
 MainWindow.ScanWithModifiers = DoScan
+-- mode: "list", "all", "favorites", "selected" or "mine" (your professions). Stops a running scan.
 function MainWindow.ScanScope(mode)
-    DoScan(nil, nil, mode)
+    DoScan(mode)
 end
 
 local function GetVisibleFavoriteStrats()
@@ -1504,13 +1433,13 @@ ScanVisibleFavoriteStrats = function()
         return
     end
     if not GAM.ahOpen then
-        print("|cffff8800[GAM]|r " .. (L and L["ERR_NO_AH"] or "Open the Auction House first."))
+        print("|cffff8800[GAF]|r " .. (L and L["ERR_NO_AH"] or "Open the Auction House first."))
         return
     end
 
     local favorites = ScanTargets(GetVisibleFavoriteStrats())
     if #favorites == 0 then
-        print("|cffff8800[GAM]|r " .. ((L and L["MSG_NO_VISIBLE_FAVORITES_TO_SCAN"]) or "No visible favorites to scan."))
+        print("|cffff8800[GAF]|r " .. ((L and L["MSG_NO_VISIBLE_FAVORITES_TO_SCAN"]) or "No visible favorites to scan."))
         return
     end
 
@@ -1553,6 +1482,8 @@ local function SetScanningState(isScanning)
         scanBtnStatus:SetText(lbl)
         scanBtnStatus:Enable()
         scanBtnStatus:SetShown(isScanning)
+        -- A narrow window has no room for both.
+        if frame.footerMeta then frame.footerMeta:SetShown(not isScanning) end
     end
     if RefreshScanButtonLabels then
         RefreshScanButtonLabels()
@@ -1560,20 +1491,6 @@ local function SetScanningState(isScanning)
 end
 
 -- ===== Forward declarations =====
-
-local function EnsureInlineDetailReady()
-    local opts = GetOpts()
-    if workspace then opts.workspacePaneOpen = true end
-    if IsComfortableLayout() and not compactActive then
-        opts.rightPanelCollapsed = false
-        RelayoutPanels()
-    end
-    if not compactActive and opts.rightPanelCollapsed then
-        opts.rightPanelCollapsed = false
-        RelayoutPanels()
-    end
-    return rightPanel and rightPanel:IsShown() and ShowInlineDetail
-end
 
 local function CaptureGearSet(mode)
     local stats = GAM.CraftingStats
@@ -1590,7 +1507,7 @@ local function CaptureGearSet(mode)
         local template = (tonumber(snapshot.revision) or 1) > 1
             and (L["MSG_GEAR_UPDATED"] or "Updated your %s set for %s.")
             or (L["MSG_GEAR_SAVED"] or "Saved your %s set for %s.")
-        print("|cff55ff55[GAM]|r " .. string.format(template, modeName,
+        print("|cff55ff55[GAF]|r " .. string.format(template, modeName,
             tostring(snapshot.profession or L["GEAR_THIS_PROFESSION"] or "this profession")))
         if linked and StaticPopup_Show then
             -- The other set held the gear just replaced; offer to keep them together.
@@ -1616,7 +1533,7 @@ local function CaptureGearSet(mode)
             ["temporary-buff-active"] = L["ERR_TEMP_BUFF_ACTIVE"],
         }
         GAM.Log.Warn("Gear: save %s set failed: %s", tostring(mode), tostring(err))
-        print("|cffff8800[GAM]|r " .. (messages[err] or string.format(
+        print("|cffff8800[GAF]|r " .. (messages[err] or string.format(
             L["ERR_GEAR_GENERIC"] or "Could not save the gear set (%s).", tostring(err))))
     end
 end
@@ -1638,18 +1555,18 @@ local function OpenAndRefreshSelectedRecipe(strat, reportFailure)
             "^open%-recipe%-mismatch:(%d+)$")
         if asyncReason == "recipe-not-in-current-profession" then
             print(string.format(
-                "|cffff8800[GAM]|r %s (recipe %s) is not available in this client's current %s recipe list. No stats were captured.",
+                "|cffff8800[GAF]|r %s (recipe %s) is not available in this client's current %s recipe list. No stats were captured.",
                 tostring(strat.name or strat.stratName or strat.id or "The selected recipe"),
                 tostring(requestedRecipeID or strat.recipeID or "unknown"),
                 tostring(strat.profession or "profession")))
         elseif visibleRecipeID then
             print(string.format(
-                "|cffff8800[GAM]|r Could not select %s (recipe %s); Blizzard kept recipe %s open. No mismatched stats were captured.",
+                "|cffff8800[GAF]|r Could not select %s (recipe %s); Blizzard kept recipe %s open. No mismatched stats were captured.",
                 tostring(strat.name or strat.id or "the selected recipe"),
                 tostring(requestedRecipeID or strat.recipeID or "unknown"),
                 visibleRecipeID))
         else
-            print("|cffff8800[GAM]|r " .. Common.DescribeRecipeFailure(asyncReason))
+            print("|cffff8800[GAF]|r " .. Common.DescribeRecipeFailure(asyncReason))
         end
     end)
     if not opened and reportFailure then
@@ -1660,17 +1577,17 @@ local function OpenAndRefreshSelectedRecipe(strat, reportFailure)
                 and (status.cachedCrafterName or status.cachedCrafterUID)
                 or nil
             if cachedCrafter then
-                print("|cffff8800[GAM]|r " .. string.format((L and L["ERR_RECIPE_CACHED_CRAFTER"])
+                print("|cffff8800[GAF]|r " .. string.format((L and L["ERR_RECIPE_CACHED_CRAFTER"])
                     or "%s is using cached stats from %s. Log into that crafter to refresh this recipe.",
                     tostring(strat.profession or "This profession"),
                     tostring(cachedCrafter)))
             else
-                print("|cffff8800[GAM]|r " .. string.format((L and L["ERR_RECIPE_PROFESSION_UNKNOWN"])
+                print("|cffff8800[GAF]|r " .. string.format((L and L["ERR_RECIPE_PROFESSION_UNKNOWN"])
                     or "This character does not know %s. Log into a crafter and select this recipe once to cache its exact stats.",
                     tostring(strat.profession or "this profession")))
             end
         else
-            print("|cffff8800[GAM]|r " .. Common.DescribeRecipeFailure(reason))
+            print("|cffff8800[GAF]|r " .. Common.DescribeRecipeFailure(reason))
         end
     end
     return opened and true or false
@@ -1688,16 +1605,12 @@ SelectStrategyByID = function(stratID, fromHardwareEvent)
 
     local wasSelected = selectedStratID == stratID
     selectedStratID = stratID
-    if compactActive and workspace and workspace:GetTab() == "strategies" then
+    if workspace:GetTab() == "strategies" then
         workspace:Select("details")
     end
-    if EnsureInlineDetailReady() then
-        ShowInlineDetail(strat, filterPatch)
-    elseif GAM.UI.StrategyDetail then
-        GAM.UI.StrategyDetail.Show(strat, filterPatch)
-    end
+    ShowInlineDetail(strat, filterPatch)
 
-    if fromHardwareEvent and (not workspace or workspace:GetTab() == "details") then
+    if fromHardwareEvent and workspace:GetTab() == "details" then
         local stats = GAM.CraftingStats
         local status = stats and stats.GetRecipeCacheStatus
             and stats.GetRecipeCacheStatus(strat)
@@ -1711,7 +1624,7 @@ SelectStrategyByID = function(stratID, fromHardwareEvent)
                 and not missingCrafterNoticeByProfession[strat.profession] then
             missingCrafterNoticeByProfession[strat.profession] = true
             print(string.format(
-                "|cffff8800[GAM]|r No cached %s crafter yet. Log into one and select a recipe once to capture its stats.",
+                "|cffff8800[GAF]|r No cached %s crafter yet. Log into one and select a recipe once to capture its stats.",
                 tostring(strat.profession or "profession")))
         end
     end
@@ -1735,6 +1648,8 @@ local function ApplyColumnLayout(rowW)
         listSectionHeight = LIST_SECTION_H,
         topOffset = columnHeaderTopOffset,
     })
+    shownSortKeys = {}
+    for _, column in ipairs(columns) do shownSortKeys[column.sKey] = true end
     if IsComfortableLayout() then
         if colHeaderBtns[2] and colHeaderBtns[2].labelFS then
             colHeaderBtns[2].labelFS:SetText("Estimated profit")
@@ -1810,283 +1725,42 @@ RefreshBestStratCard = function()
     bestStratCardDirty = false
 end
 
--- Returns the current inline detail strategy if one exists, or nil.
-local function ResolveCompactDetailTarget()
-    if selectedStratID then
-        local strat = GAM.Importer and GAM.Importer.GetStratByID(selectedStratID)
-        if strat then return strat end
+-- The list in its new order at once, and what is not priced yet over the next
+-- frames. The open strategy stays open, also when the filter hides it.
+local function ReorderList()
+    local function Rebuild()
+        local selected = selectedStratID
+        RebuildList()
+        selectedStratID = selected
     end
-    if workspace then return workspace end
-    return nil
-end
-
--- Enable/disable the compact button based on whether a detail target exists.
--- Always enabled in compact mode so the user can always return to full layout.
-RefreshCompactButtonEnabledState = function()
-    if not compactBtn then return end
-    if frame and frame.workspaceToggle and workspace then
-        frame.workspaceToggle:SetText(workspace:IsOpen() and (GAM.L and GAM.L["UI_HIDE_PANE"] or "Hide pane") or (GAM.L and GAM.L["UI_OPEN_PANE"] or "Open pane"))
-        frame.workspaceToggle:SetShown(not compactActive)
-    end
-    local detailLabel = IsComfortableLayout() and (GAM.L and GAM.L["UI_MINI"] or "Mini") or ((GetL()["BTN_COMPACT_DETAIL"]) or "DETAIL")
-    local fullLabel = IsComfortableLayout() and "Full" or ((GetL()["BTN_COMPACT_FULL"]) or "FULL")
-    if compactActive then
-        compactBtn:Enable()
-        if compactBtn.labelFS then
-            compactBtn.labelFS:SetText(fullLabel)
-            compactBtn.labelFS:SetTextColor(C_GR, C_GG, C_GB)
-        end
-    else
-        local hasTarget = ResolveCompactDetailTarget() ~= nil
-        if hasTarget then
-            compactBtn:Enable()
-            if compactBtn.labelFS then
-                compactBtn.labelFS:SetText(detailLabel)
-                compactBtn.labelFS:SetTextColor(C_GR, C_GG, C_GB)
-            end
-        else
-            compactBtn:Disable()
-            if compactBtn.labelFS then
-                compactBtn.labelFS:SetText(detailLabel)
-                compactBtn.labelFS:SetTextColor(C_GR * 0.4, C_GG * 0.4, C_GB * 0.4)
-            end
-        end
-    end
-end
-
--- Show or hide the panel collapse handles depending on compact state.
-local function UpdateCollapseTogglePositions(isCompact)
-    if frame then
-        if frame.btnCollapseLeft  then frame.btnCollapseLeft:SetShown(not isCompact) end
-        if frame.btnCollapseRight then frame.btnCollapseRight:SetShown(not isCompact) end
-        if resizeGrip then resizeGrip:Show() end
-        if frame.modeLabel then frame.modeLabel:SetShown(not isCompact and frame:GetWidth() >= 900) end
-        if frame.characterContext then frame.characterContext:SetShown(not isCompact and frame:GetWidth() >= 1100) end
-    end
+    local warmHere = not Warm.active and Warm.NeedsWarm()
+    if warmHere then Warm.active = true end
+    Rebuild()
+    if warmHere then Warm.Start(function() Rebuild(); MainWindow.RefreshRows() end) end
 end
 
 -- ===== RelayoutPanels =====
 RelayoutPanels = function(presentationOnly)
-    if not dividerContainer then return end
-    local opts    = GetOpts()
-    local layout  = GetLayoutSpec()
-    local compact = opts.compactMode or false
-
-    -- Self-heal: if compact is persisted but there is no valid detail target, fall back.
-    if compact and not ResolveCompactDetailTarget() then
-        compact = false
-        opts.compactMode = false
+    -- The toolbar asks for a layout while the window is still being built.
+    if not (workspace and workspace.list) then return end
+    local opts = GetOpts()
+    compactActive = IsNarrowWindow()
+    opts.compactMode = compactActive
+    -- A narrow window has room for one of the two: with nothing selected, the list.
+    if compactActive and not selectedStratID and (opts.workspaceTab or "details") == "details" then
+        opts.workspaceTab = "strategies"
     end
+    workspace:Layout(compactActive)
+    compactBtn.labelFS:SetText(compactActive and "Full" or GetL()["UI_MINI"])
+    frame.modeLabel:SetShown(not compactActive)
+    frame.characterContext:SetShown(frame:GetWidth() >= 1100)
 
-    if compact then
-        if workspace then opts.workspacePaneOpen = true end
-        if workspace and workspace:GetTab() == "details" and not selectedStratID then
-            opts.workspaceTab = "strategies"
-        end
-        -- Compact mode: show only the right (detail) panel, hide left + center
-        if leftPanelShell   then leftPanelShell:Hide() end
-        if not workspace then
-            if centerPanelShell then centerPanelShell:Hide() end
-            if frame and frame.scrollBar then frame.scrollBar:Hide() end
-        end
-        if rightPanelShell then
-            rightPanelShell:Show()
-            rightPanelShell:ClearAllPoints()
-            if layout.key == "soft" then
-                rightPanelShell:SetPoint("TOPLEFT", dividerContainer, "TOPLEFT", layout.compactPadding, -layout.compactPadding)
-                rightPanelShell:SetPoint("BOTTOMRIGHT", dividerContainer, "BOTTOMRIGHT", -layout.compactPadding, layout.compactPadding)
-            else
-                rightPanelShell:SetPoint("TOPLEFT",     dividerContainer, "TOPLEFT",     0, 0)
-                rightPanelShell:SetPoint("BOTTOMRIGHT", dividerContainer, "BOTTOMRIGHT", 0, 0)
-            end
-        end
-        -- Only resize the frame when actually entering compact mode
-        if not compactActive and frame then
-            CaptureFullWindowGeometry()
-            -- SetWidth can synchronously fire OnSizeChanged. Mark the mode
-            -- first so that callback cannot capture the narrow size as full view.
-            compactActive = true
-            if frame.SetResizeBounds then frame:SetResizeBounds(440, 360, layout.maxWidth, layout.maxHeight) end
-            local size = opts.mainDetailSize
-            local function dimension(value, fallback, low, high)
-                value = tonumber(value)
-                if not value or value ~= value or value == math.huge or value == -math.huge then value = fallback end
-                return math.max(low, math.min(high, value))
-            end
-            frame:SetSize(dimension(type(size) == "table" and size.width, (layout.rightWidth or 500) + (layout.compactPadding * 2) + 28, 440, layout.maxWidth or 1500),
-                dimension(type(size) == "table" and size.height, 620, 360, layout.maxHeight or 980))
-        end
-        compactActive = true
-        if workspace then
-            workspace:SetMiniMode(true)
-            if frame and frame.scrollBar then frame.scrollBar:Show() end
-            if centerPanel then
-                local rowW = math.max(0, centerPanel:GetWidth() - 28)
-                for _, row in ipairs(rowFrames) do row:SetWidth(rowW) end
-                ApplyColumnLayout(rowW)
-                MainWindow.RefreshRows()
-            end
-        end
-        UpdateCollapseTogglePositions(true)
-        RefreshCompactButtonEnabledState()
-        if rpDetail.currentStrat and rpDetail.root and rpDetail.root:IsShown() then
-            if presentationOnly and rpDetail.reflow then
-                rpDetail.reflow()
-            else
-                ShowInlineDetail(rpDetail.currentStrat, rpDetail.currentPatch)
-            end
-        end
-        return
-    end
-
-    -- Normal mode
-    local wasCompact = compactActive
-    compactActive = false
-    if workspace then workspace:SetMiniMode(false) end
-
-    if wasCompact then
-        -- Returning from compact: restore frame size, scrollbar, rightPanel anchors, centerPanel
-        if frame then
-            if frame.SetResizeBounds then frame:SetResizeBounds(layout.minWidth, layout.minHeight, layout.maxWidth, layout.maxHeight) end
-            RestoreFullWindowGeometry(layout)
-        end
-        if frame and frame.scrollBar then frame.scrollBar:Show() end
-        if centerPanelShell then centerPanelShell:Show() end
-    end
-
-    local lc    = opts.leftPanelCollapsed or false
-    local rc    = opts.rightPanelCollapsed or false
-    local leftW = lc and 0 or layout.leftWidth
-    local rightW= rc and 0 or layout.rightWidth
-
-    if layout.key == "comfortable" then
-        local gap = layout.cardGap or 10
-        local toolbarHeight = layout.toolbarCollapsedHeight or 116
-        if leftPanel and leftPanel.getPreferredHeight then
-            toolbarHeight = leftPanel.getPreferredHeight()
-        end
-        local contentWidth = math.max(1, dividerContainer:GetWidth())
-        local detailVisible = workspace and workspace:IsOpen() or (not workspace and ResolveCompactDetailTarget() ~= nil)
-        local detailWidth = detailVisible and math.floor((contentWidth - gap) * (layout.rightRatio or 0.47)) or 0
-        local listWidth = contentWidth - detailWidth - (detailVisible and gap or 0)
-
-        leftPanelShell:Show()
-        leftPanelShell:ClearAllPoints()
-        leftPanelShell:SetPoint("TOPLEFT", dividerContainer, "TOPLEFT", 0, 0)
-        leftPanelShell:SetPoint("TOPRIGHT", dividerContainer, "TOPRIGHT", 0, 0)
-        leftPanelShell:SetHeight(toolbarHeight)
-
-        centerPanelShell:Show()
-        centerPanelShell:ClearAllPoints()
-        centerPanelShell:SetPoint("TOPLEFT", leftPanelShell, "BOTTOMLEFT", 0, -gap)
-        centerPanelShell:SetPoint("BOTTOMLEFT", dividerContainer, "BOTTOMLEFT", 0, 0)
-        centerPanelShell:SetWidth(listWidth)
-
-        rightPanelShell:SetShown(detailVisible)
-        if detailVisible then
-            rightPanelShell:ClearAllPoints()
-            rightPanelShell:SetPoint("TOPLEFT", leftPanelShell, "BOTTOMLEFT", listWidth + gap, -gap)
-            rightPanelShell:SetPoint("BOTTOMRIGHT", dividerContainer, "BOTTOMRIGHT", 0, 0)
-        end
-
-        local rowW = math.max(0, listWidth - 28)
-        for _, r in ipairs(rowFrames) do r:SetWidth(rowW) end
-        ApplyColumnLayout(rowW)
-        UpdateCollapseTogglePositions(false)
-        RefreshCompactButtonEnabledState()
-        MainWindow.RefreshRows()
-        if rpDetail.currentStrat and rpDetail.root and rpDetail.root:IsShown() then
-            if presentationOnly and rpDetail.reflow then
-                rpDetail.reflow()
-            else
-                ShowInlineDetail(rpDetail.currentStrat, rpDetail.currentPatch)
-            end
-        end
-        return
-    end
-
-    if leftPanelShell  then leftPanelShell:SetShown(not lc) end
-    if rightPanelShell then rightPanelShell:SetShown(not rc) end
-
-    local rowW
-    if layout.key == "soft" then
-        local outer = layout.outerPadding or 0
-        local cardGap = layout.cardGap or 0
-        local leftGap = lc and 0 or cardGap
-        local rightGap = rc and 0 or cardGap
-        local dividerW = layout.windowWidth - 28
-        local cardInsets = layout.cardInsets or { left = 20, right = 20 }
-        local centerCardW = dividerW - (outer * 2) - leftW - rightW - leftGap - rightGap
-        local centerContentW = centerCardW - (cardInsets.left or 0) - (cardInsets.right or 0)
-
-        if leftPanelShell and not lc then
-            leftPanelShell:ClearAllPoints()
-            leftPanelShell:SetWidth(layout.leftWidth)
-            leftPanelShell:SetPoint("TOPLEFT", dividerContainer, "TOPLEFT", outer, -outer)
-            leftPanelShell:SetPoint("BOTTOMLEFT", dividerContainer, "BOTTOMLEFT", outer, outer)
-        end
-        if rightPanelShell and not rc then
-            rightPanelShell:ClearAllPoints()
-            rightPanelShell:SetWidth(layout.rightWidth)
-            rightPanelShell:SetPoint("TOPRIGHT", dividerContainer, "TOPRIGHT", -outer, -outer)
-            rightPanelShell:SetPoint("BOTTOMRIGHT", dividerContainer, "BOTTOMRIGHT", -outer, outer)
-        end
-        if centerPanelShell then
-            centerPanelShell:ClearAllPoints()
-            centerPanelShell:SetPoint("TOPLEFT", dividerContainer, "TOPLEFT", outer + leftW + leftGap, -outer)
-            centerPanelShell:SetPoint("BOTTOMRIGHT", dividerContainer, "BOTTOMRIGHT", -(outer + rightW + rightGap), outer)
-        end
-        if guidePanelShell and listPanelShell then
-            guidePanelShell:ClearAllPoints()
-            guidePanelShell:SetHeight(layout.guideHeight)
-            guidePanelShell:SetPoint("TOPLEFT", centerPanelShell, "TOPLEFT", 0, 0)
-            guidePanelShell:SetPoint("TOPRIGHT", centerPanelShell, "TOPRIGHT", 0, 0)
-
-            listPanelShell:ClearAllPoints()
-            listPanelShell:SetPoint("TOPLEFT", guidePanelShell, "BOTTOMLEFT", 0, -cardGap)
-            listPanelShell:SetPoint("TOPRIGHT", guidePanelShell, "BOTTOMRIGHT", 0, -cardGap)
-            listPanelShell:SetPoint("BOTTOMLEFT", centerPanelShell, "BOTTOMLEFT", 0, 0)
-            listPanelShell:SetPoint("BOTTOMRIGHT", centerPanelShell, "BOTTOMRIGHT", 0, 0)
-        end
-        rowW = math.max(0, centerContentW - 36)
-    else
-        -- Inset center panel by PANEL_TOGGLE_GAP on each visible seam so collapse handles
-        -- sit in the gap rather than directly on the panel borders.
-        local panelGap = GetPanelToggleGap()
-        local leftOff  = leftW  + (lc and 0 or panelGap)
-        local rightOff = rightW + (rc and 0 or panelGap)
-
-        if rightPanelShell and not rc then
-            rightPanelShell:ClearAllPoints()
-            rightPanelShell:SetWidth(layout.rightWidth)
-            rightPanelShell:SetPoint("TOPRIGHT", dividerContainer, "TOPRIGHT", 0, 0)
-            rightPanelShell:SetPoint("BOTTOMRIGHT", dividerContainer, "BOTTOMRIGHT", 0, 0)
-        end
-        if leftPanelShell and not lc then
-            leftPanelShell:ClearAllPoints()
-            leftPanelShell:SetWidth(layout.leftWidth)
-            leftPanelShell:SetPoint("TOPLEFT", dividerContainer, "TOPLEFT", 0, 0)
-            leftPanelShell:SetPoint("BOTTOMLEFT", dividerContainer, "BOTTOMLEFT", 0, 0)
-        end
-        if centerPanelShell then
-            centerPanelShell:ClearAllPoints()
-            centerPanelShell:SetPoint("TOPLEFT",     dividerContainer, "TOPLEFT",     leftOff,   0)
-            centerPanelShell:SetPoint("BOTTOMRIGHT", dividerContainer, "BOTTOMRIGHT", -rightOff, 0)
-        end
-
-        local totalW  = layout.windowWidth - 28
-        local centerW = totalW - leftW - rightW - (lc and 0 or panelGap) - (rc and 0 or panelGap)
-        rowW = centerW - 20
-    end
-
-    for _, r in ipairs(rowFrames) do r:SetWidth(rowW) end
-
+    local rowW = math.max(0, centerPanel:GetWidth() - 28)
+    for _, row in ipairs(rowFrames) do row:SetWidth(rowW) end
+    local orderedBy = ListSortKey()
     ApplyColumnLayout(rowW)
-
-    UpdateCollapseButtonAnchors()
-    UpdateCollapseTogglePositions(false)
-    RefreshCompactButtonEnabledState()
-    RefreshBestStratCard()
+    -- Before the first list there is nothing to reorder: opening the window builds it.
+    if #filteredList > 0 and ListSortKey() ~= orderedBy then ReorderList() end
     MainWindow.RefreshRows()
     if rpDetail.currentStrat and rpDetail.root and rpDetail.root:IsShown() then
         if presentationOnly and rpDetail.reflow then
@@ -2097,16 +1771,17 @@ RelayoutPanels = function(presentationOnly)
     end
 end
 
-ToggleCompactMode = function()
-    local opts = GetOpts()
-    opts.compactMode = not opts.compactMode
+-- Switch to the other size and keep the top right corner, so the button stays put.
+ToggleWindowSize = function()
+    SaveWindowGeometry()
+    local right, top = frame:GetRight(), frame:GetTop()
+    suppressFrameRelayout = true
+    frame:ClearAllPoints()
+    frame:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", right, top)
+    frame:SetSize(SavedWindowSize(not compactActive))
+    suppressFrameRelayout = false
     RelayoutPanels()
-end
-
--- ===== Onboarding =====
-local function DismissOnboarding()
-    SetOption("hasSeenOnboarding", true)
-    if onboardingOverlay then onboardingOverlay:Hide() end
+    SaveWindowGeometry()
 end
 
 -- ===== Inline right-panel detail =====
@@ -2117,7 +1792,6 @@ local function HideInlineDetail()
         rightPanel = rightPanel,
         selectedScanBtn = selectedScanBtn,
         selectedCraftSimBtn = selectedCraftSimBtn,
-        selectedVIBreakdownBtn = selectedVIBreakdownBtn,
         selectedShoppingBtn = selectedShoppingBtn,
         onAfterHide = function()
             if RefreshScanButtonLabels then
@@ -2125,24 +1799,6 @@ local function HideInlineDetail()
             end
         end,
     })
-end
-
-local function CloseSelectedDetail()
-    if workspace then workspace:Close(); return end
-    HideInlineDetail()
-    selectedStratID = nil
-    rpDetail.currentStrat = nil
-    rpDetail.currentPatch = nil
-    rpDetail.canonicalResult = nil
-    RelayoutPanels()
-    MainWindow.RefreshRows()
-    RefreshBestStratCard()
-    RefreshCompactButtonEnabledState()
-end
-
-local function ShouldShowVIBreakdown()
-    local opts = GetOpts()
-    return (opts.showVIBreakdown and true or false) and GAM.IsVerticalIntegrationEnabled(opts)
 end
 
 ShowInlineDetail = function(strat, patchTag)
@@ -2171,9 +1827,7 @@ ShowInlineDetail = function(strat, patchTag)
         formatPrice = GAM.Pricing.FormatPrice,
         selectedScanBtn = selectedScanBtn,
         selectedCraftSimBtn = selectedCraftSimBtn,
-        selectedVIBreakdownBtn = selectedVIBreakdownBtn,
         selectedShoppingBtn = selectedShoppingBtn,
-        refreshCompactButtonEnabledState = RefreshCompactButtonEnabledState,
         rowHeight = ROW_H,
         canOpenRecipe = function(selectedStrat)
             local stats = GAM.CraftingStats
@@ -2193,11 +1847,6 @@ ShowInlineDetail = function(strat, patchTag)
     if GAM.UI and GAM.UI.CooldownTrackerWindow then
         GAM.UI.CooldownTrackerWindow.Refresh(strat)
     end
-    if not workspace and DetailUI and DetailUI.ShowBreakdownWindow and ShouldShowVIBreakdown() then
-        DetailUI.ShowBreakdownWindow(strat, patchTag, canonicalResult)
-    elseif DetailUI and DetailUI.HideBreakdownWindow then
-        DetailUI.HideBreakdownWindow()
-    end
     if RefreshScanButtonLabels then
         RefreshScanButtonLabels()
     end
@@ -2205,17 +1854,16 @@ ShowInlineDetail = function(strat, patchTag)
 end
 
 local function BuildInlineDetail(panel)
-    local layout = GetLayoutSpec()
     return DetailUI.Build({
         panel = panel,
         rpDetail = rpDetail,
         themeRefs = themeRefs,
         localizer = GetL(),
-        rightPanelWidth = GetCardContentWidth(layout.rightWidth),
+        rightPanelWidth = LAYOUT.detailWidth,
         rowHeight = ROW_H,
         applyFontSize = ApplyFontSize,
         applyTextShadow = ApplyTextShadow,
-        flattenSections = (layout.key == "soft" or layout.key == "comfortable"),
+        flattenSections = true,
         createShell = CreateShell,
         attachButtonTooltip = AttachButtonTooltip,
         itemRowClick = ItemRowClick,
@@ -2225,8 +1873,7 @@ local function BuildInlineDetail(panel)
             gold = { C_GR, C_GG, C_GB },
             rule = { C_DR, C_DG, C_DB, C_DA },
         },
-        layoutMode = layout.key,
-        workspaceTabs = workspace ~= nil,
+        layoutMode = LAYOUT.key,
         bodyTextColor = (GetThemeDef().bodyText or GetThemeDef().cardBodyText),
         mutedTextColor = (GetThemeDef().mutedText or GetThemeDef().bodyText or GetThemeDef().cardBodyText),
         onCommitCrafts = function(text)
@@ -2234,6 +1881,9 @@ local function BuildInlineDetail(panel)
                 SetCraftsOverride(rpDetail.currentStrat.id, rpDetail.currentPatch, text)
                 ShowInlineDetail(rpDetail.currentStrat, rpDetail.currentPatch)
                 MainWindow.RefreshRows()
+                -- Shown in the field: the count the numbers now use (0 means the usual one).
+                local crafts = rpDetail.detailProjection.crafts
+                return crafts and math.floor(crafts + 0.5)
             end
         end,
         onCommitInputQty = function(text)
@@ -2256,29 +1906,10 @@ local function BuildInlineDetail(panel)
         onPushCraftSim = function()
             Common.PushPricesToCraftSim(rpDetail.currentStrat, rpDetail.currentPatch, rpDetail.canonicalResult)
         end,
-        onToggleShopping = function()
-            if workspace then MainWindow.OpenWorkspace("shopping")
-            else ToggleShoppingSync(rpDetail.currentStrat, rpDetail.currentPatch) end
-        end,
-        onQuickBuy = function()
-            if GAM.QuickBuy and GAM.QuickBuy.Show then
-                GAM.QuickBuy.Show()
-            end
-        end,
-        onShowBreakdown = function()
-            if rpDetail.currentStrat and DetailUI and DetailUI.ShowBreakdownWindow then
-                DetailUI.ShowBreakdownWindow(
-                    rpDetail.currentStrat,
-                    rpDetail.currentPatch,
-                    rpDetail.canonicalResult)
-            end
-        end,
-        onCloseDetail = CloseSelectedDetail,
     })
 end
 
 local function BuildLeftPanelContent(L, C, LP)
-    local layout = GetLayoutSpec()
     local function GetSelectedFormulaProfile()
         local strat
         if selectedStratID and GAM.Importer and GAM.Importer.GetStratByID then
@@ -2294,17 +1925,19 @@ local function BuildLeftPanelContent(L, C, LP)
 
     local refs = LeftPanelUI.Build({
         panel = leftPanel,
+        windowFrame = frame,
+        headerAnchor = frame.settingsButton,
         themeRefs = themeRefs,
         leftPanelChecks = leftPanelChecks,
         localizer = L,
         constants = C,
-        panelWidth = GetCardContentWidth(layout.leftWidth),
+        panelWidth = LAYOUT.toolbarWidth,
         padding = LP,
         colors = {
             gold = { C_GR, C_GG, C_GB },
             rule = { C_DR, C_DG, C_DB, C_DA },
         },
-        layoutMode = layout.key,
+        layoutMode = LAYOUT.key,
         bodyTextColor = (GetThemeDef().bodyText or GetThemeDef().cardBodyText),
         mutedTextColor = (GetThemeDef().mutedText or GetThemeDef().bodyText or GetThemeDef().cardBodyText),
         applyFontSize = ApplyFontSize,
@@ -2327,13 +1960,6 @@ local function BuildLeftPanelContent(L, C, LP)
                     rpDetail.currentStrat = refreshed
                     ShowInlineDetail(refreshed, rpDetail.currentPatch)
                 end
-            elseif DetailUI and DetailUI.HideBreakdownWindow then
-                DetailUI.HideBreakdownWindow()
-            end
-        end,
-        hideBreakdownWindow = function()
-            if DetailUI and DetailUI.HideBreakdownWindow then
-                DetailUI.HideBreakdownWindow()
             end
         end,
         doScan = DoScan,
@@ -2383,7 +2009,7 @@ local function BuildLeftPanelContent(L, C, LP)
             if strat and stats and stats.SetGearModeForStrat then
                 local ok, err = stats.SetGearModeForStrat(strat, mode, filterPatch)
                 if not ok then
-                    print("|cffff8800[GAM]|r " .. string.format(
+                    print("|cffff8800[GAF]|r " .. string.format(
                         GetL()["MSG_GEAR_PLAN_FAILED"] or "Could not change stat gear plan: %s", tostring(err)))
                 end
             end
@@ -2420,29 +2046,26 @@ local function BuildLeftPanelContent(L, C, LP)
 
     scanBtnLeft = refs.scanBtnLeft
     selectedCraftSimBtn = refs.selectedCraftSimBtn
-    selectedVIBreakdownBtn = refs.selectedVIBreakdownBtn
     selectedShoppingBtn = refs.selectedShoppingBtn
     selectedScanBtn = refs.selectedScanBtn
 end
 
-local function InitializeMainFrame(L, C, layout)
+local function InitializeMainFrame(L, C)
     local HDR_PX = C.HEADER_H
     local SB_H = C.STATUS_BAR_H + 6
     local tickerHeight = GetTickerHeight(C)
 
     frame = CreateFrame("Frame", GAM.RuntimeName("GoldAdvisorMidnightMainWindow"), UIParent, "BackdropTemplate")
     _G[GAM.RuntimeName("GoldAdvisorMidnightMainWindowV2")] = frame -- Legacy named-frame alias.
-    RestoreFullWindowGeometry(layout)
+    RestoreWindowGeometry()
     frame:SetScale(GetOpts().uiScale or 1.0)
     frame:SetMovable(true)
-    frame:SetResizable(layout.key == "comfortable")
-    if layout.key == "comfortable" then
-        if frame.SetResizeBounds then
-            frame:SetResizeBounds(layout.minWidth, layout.minHeight, layout.maxWidth, layout.maxHeight)
-        elseif frame.SetMinResize then
-            frame:SetMinResize(layout.minWidth, layout.minHeight)
-            if frame.SetMaxResize then frame:SetMaxResize(layout.maxWidth, layout.maxHeight) end
-        end
+    frame:SetResizable(true)
+    if frame.SetResizeBounds then
+        frame:SetResizeBounds(LAYOUT.minWidth, LAYOUT.minHeight, LAYOUT.maxWidth, LAYOUT.maxHeight)
+    elseif frame.SetMinResize then
+        frame:SetMinResize(LAYOUT.minWidth, LAYOUT.minHeight)
+        if frame.SetMaxResize then frame:SetMaxResize(LAYOUT.maxWidth, LAYOUT.maxHeight) end
     end
     frame:EnableMouse(true)
     frame:RegisterEvent("MODIFIER_STATE_CHANGED")
@@ -2452,11 +2075,11 @@ local function InitializeMainFrame(L, C, layout)
     frame:SetScript("OnDragStart", frame.StartMoving)
     frame:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
-        CaptureFullWindowGeometry()
+        SaveWindowGeometry()
     end)
     frame:SetScript("OnHide", function()
         if GAM.CraftPlan then GAM.CraftPlan.Stop() end
-        CaptureFullWindowGeometry()
+        SaveWindowGeometry()
         DisableShoppingSync(true)
     end)
     frame:SetScript("OnEvent", function(_, event)
@@ -2472,35 +2095,29 @@ local function InitializeMainFrame(L, C, layout)
     frame:SetClampedToScreen(true)
     frame:Hide()
     WindowManager.Register(frame, "main")
+    WindowManager.FadeWhileMoving(frame)
     if UISpecialFrames then
         table.insert(UISpecialFrames, frame:GetName())
     end
 
-    if layout.key == "comfortable" then
-        resizeGrip = CreateFrame("Button", nil, frame)
-        resizeGrip:SetSize(20, 20)
-        resizeGrip:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -3, 3)
-        resizeGrip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
-        resizeGrip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
-        resizeGrip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
-        resizeGrip:SetScript("OnMouseDown", function(_, button)
-            if button == "LeftButton" then frame:StartSizing("BOTTOMRIGHT") end
-        end)
-        resizeGrip:SetScript("OnMouseUp", function()
-            frame:StopMovingOrSizing()
-            if compactActive then
-                GetOpts().mainDetailSize = { width = frame:GetWidth(), height = frame:GetHeight() }
-                RelayoutPanels(true)
-            else
-                CaptureFullWindowGeometry()
-                RelayoutPanels(true)
-            end
-        end)
-        frame:SetScript("OnSizeChanged", function()
-            if not frame:IsShown() or suppressFrameRelayout then return end
-            RelayoutPanels(true)
-        end)
-    end
+    resizeGrip = CreateFrame("Button", nil, frame)
+    resizeGrip:SetSize(20, 20)
+    resizeGrip:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -3, 3)
+    resizeGrip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+    resizeGrip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+    resizeGrip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+    resizeGrip:SetScript("OnMouseDown", function(_, button)
+        if button == "LeftButton" then frame:StartSizing("BOTTOMRIGHT") end
+    end)
+    resizeGrip:SetScript("OnMouseUp", function()
+        frame:StopMovingOrSizing()
+        SaveWindowGeometry()
+        RelayoutPanels(true)
+    end)
+    frame:SetScript("OnSizeChanged", function()
+        if not frame:IsShown() or suppressFrameRelayout then return end
+        RelayoutPanels(true)
+    end)
 
     SafeBuildSection("Frame header", function()
         BuildFrameHeader(L, HDR_PX)
@@ -2512,69 +2129,27 @@ local function InitializeMainFrame(L, C, layout)
     dividerContainer = CreateFrame("Frame", nil, frame)
     dividerContainer:SetPoint("TOPLEFT",     frame, "TOPLEFT",     14,  -(HDR_PX + 2))
     dividerContainer:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -14,  SB_H + tickerHeight + 14)
-
-    if layout.key == "soft" then
-        softBoard = CreateFrame("Frame", nil, dividerContainer, "BackdropTemplate")
-        softBoard:SetAllPoints(dividerContainer)
-        softBoard:SetFrameLevel(dividerContainer:GetFrameLevel())
-        themeRefs.softBoard = softBoard
-    else
-        softBoard = nil
-        themeRefs.softBoard = nil
-    end
 end
 
-local function BuildPanelSurfaces(L, layout)
-    if layout.key == "soft" then
-        leftPanelShell, leftPanel = Common.CreatePaperCard(dividerContainer, layout.cardInsets, themeRefs.paperCards)
-        leftPanelShell:SetWidth(layout.leftWidth)
-    elseif layout.key == "comfortable" then
-        leftPanelShell, leftPanel = CreateShell(dividerContainer, "panel", { left = 8, right = 8, top = 6, bottom = 6 })
-        leftPanelShell:SetHeight(layout.toolbarCollapsedHeight)
-    else
-        leftPanelShell, leftPanel = CreateShell(dividerContainer, "panel", { left = 4, right = 4, top = 4, bottom = 4 })
-        leftPanelShell:SetWidth(layout.leftWidth)
-        leftPanelShell:SetPoint("TOPLEFT",    dividerContainer, "TOPLEFT",    0, 0)
-        leftPanelShell:SetPoint("BOTTOMLEFT", dividerContainer, "BOTTOMLEFT", 0, 0)
-    end
-
-    if layout.key ~= "comfortable" then
-        local leftTitle = leftPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-        leftTitle:SetPoint("TOP", leftPanel, "TOP", 0, -12)
-        leftTitle:SetText((L and L["V2_TOOLS_TITLE"]) or "Crafting Planner")
-        leftTitle:SetTextColor(C_GR, C_GG, C_GB)
-        ApplyFontSize(leftTitle, layout.key == "soft" and 14 or 13)
-        ApplyTextShadow(leftTitle)
-    end
-
-    if layout.key == "soft" then
-        rightPanelShell, rightPanel = Common.CreatePaperCard(dividerContainer, layout.cardInsets, themeRefs.paperCards)
-        rightPanelShell:SetWidth(layout.rightWidth)
-    elseif layout.key == "comfortable" then
-        rightPanelShell, rightPanel = CreateShell(dividerContainer, "panel", { left = 8, right = 8, top = 8, bottom = 8 })
-    else
-        rightPanelShell, rightPanel = CreateShell(dividerContainer, "panel", { left = 4, right = 4, top = 4, bottom = 4 })
-        rightPanelShell:SetWidth(layout.rightWidth)
-        rightPanelShell:SetPoint("TOPRIGHT",    dividerContainer, "TOPRIGHT",    0, 0)
-        rightPanelShell:SetPoint("BOTTOMRIGHT", dividerContainer, "BOTTOMRIGHT", 0, 0)
-    end
-
-    if GAM.UI.MainWindowWorkspace then
-        workspace = GAM.UI.MainWindowWorkspace.Create(rightPanel, {
-            getOptions = GetOpts,
-            applyFontSize = ApplyFontSize,
-            onChange = function()
-                RelayoutPanels()
-                if workspace:GetTab() == "details" and rpDetail.currentStrat then
-                    ShowInlineDetail(rpDetail.currentStrat, rpDetail.currentPatch)
-                end
-            end,
-        })
-    end
-    local detailParent = workspace and workspace.detailHost or rightPanel
+local function BuildPanelSurfaces(L)
+    rightPanelShell, rightPanel = CreateShell(dividerContainer, "panel", { left = 8, right = 8, top = 8, bottom = 8 })
+    rightPanelShell:SetAllPoints(dividerContainer)
+    workspace = GAM.UI.MainWindowWorkspace.Create(rightPanel, {
+        getOptions = GetOpts,
+        applyFontSize = ApplyFontSize,
+        onChange = function()
+            RelayoutPanels()
+            if workspace:GetTab() == "details" and rpDetail.currentStrat then
+                ShowInlineDetail(rpDetail.currentStrat, rpDetail.currentPatch)
+            end
+        end,
+    })
+    leftPanelShell, leftPanel = CreateShell(workspace.strategiesHost, "panel", { left = 8, right = 8, top = 6, bottom = 6 })
+    centerPanelShell, centerPanel = CreateShell(workspace.strategiesHost, "center", { left = 4, right = 4, top = 4, bottom = 4 })
+    local detailParent = workspace.detailHost
     local rpPlaceholder = detailParent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     rpPlaceholder:SetPoint("CENTER", detailParent, "CENTER", 0, 10)
-    rpPlaceholder:SetWidth((layout.rightWidth or 420) - 40)
+    rpPlaceholder:SetWidth(LAYOUT.detailWidth - 40)
     rpPlaceholder:SetJustifyH("CENTER")
     rpPlaceholder:SetTextColor(0.5, 0.5, 0.5, 1)
     rpPlaceholder:SetText((L and L["V2_PLACEHOLDER_DETAIL"]) or "Select a strategy to review\ncosts, output, and next actions.")
@@ -2584,89 +2159,10 @@ local function BuildPanelSurfaces(L, layout)
 
     SafeBuildSection("Inline detail panel", function()
         BuildInlineDetail(detailParent)
-        if workspace and rpDetail.closeButton then rpDetail.closeButton:Hide() end
     end)
-
-    if layout.key == "soft" then
-        centerPanelShell = CreateFrame("Frame", nil, dividerContainer)
-        guidePanelShell, guidePanel = Common.CreatePaperCard(centerPanelShell, layout.cardInsets, themeRefs.paperCards)
-        listPanelShell, listPanel = Common.CreatePaperCard(centerPanelShell, layout.cardInsets, themeRefs.paperCards)
-        centerPanel = listPanel
-    else
-        centerPanelShell, centerPanel = CreateShell(dividerContainer, "center", { left = 4, right = 4, top = 4, bottom = 4 })
-        guidePanel = centerPanel
-        listPanel = centerPanel
-        guidePanelShell = nil
-        listPanelShell = nil
-    end
 end
 
-local function MakeCollapseToggle(anchorSide, anchorX, labelDefault, isLeft)
-    local btn = CreateFrame("Button", nil, dividerContainer, "BackdropTemplate")
-    btn:SetSize(18, 64)
-    if anchorSide == "LEFT" then
-        btn:SetPoint("LEFT", dividerContainer, "LEFT", anchorX, 0)
-    else
-        btn:SetPoint("RIGHT", dividerContainer, "RIGHT", anchorX, 0)
-    end
-    btn:SetBackdrop(THIN_BACKDROP)
-    btn:SetBackdropColor(0.08, 0.08, 0.08, 0.85)
-    btn:SetBackdropBorderColor(C_DR, C_DG, C_DB, C_DA)
-    btn:SetFrameStrata("HIGH")
-    btn:SetFrameLevel(frame:GetFrameLevel() + 40)
-    table.insert(themeRefs.collapseButtons, btn)
-
-    local lbl = btn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    lbl:SetAllPoints()
-    lbl:SetJustifyH("CENTER")
-    lbl:SetText(labelDefault)
-    lbl:SetTextColor(C_GR, C_GG, C_GB)
-    ApplyFontSize(lbl, 11)
-    btn.labelFS = lbl
-
-    local L = GetL()
-    local tipTitle = isLeft
-        and ((L and L["TT_COLLAPSE_LEFT_TITLE"]) or "Collapse Left Panel")
-        or ((L and L["TT_COLLAPSE_RIGHT_TITLE"]) or "Collapse Right Panel")
-    local tipBody  = isLeft
-        and ((L and L["TT_COLLAPSE_LEFT_BODY"]) or "Hide or show the tools panel.")
-        or  ((L and L["TT_COLLAPSE_RIGHT_BODY"]) or "Hide or show the detail panel.")
-
-    btn:SetScript("OnEnter", function(self)
-        self:SetBackdropBorderColor(C_GR, C_GG, C_GB, 1.0)
-        self.labelFS:SetTextColor(1, 1, 1)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText(tipTitle, 1, 1, 1)
-        GameTooltip:AddLine(tipBody, 1, 0.82, 0, true)
-        GameTooltip:Show()
-    end)
-    btn:SetScript("OnLeave", function(self)
-        self:SetBackdropBorderColor(C_DR, C_DG, C_DB, C_DA)
-        self.labelFS:SetTextColor(C_GR, C_GG, C_GB)
-        GameTooltip:Hide()
-    end)
-
-    btn:SetScript("OnClick", function()
-        local opts = GetOpts()
-        if isLeft then
-            opts.leftPanelCollapsed = not opts.leftPanelCollapsed
-        else
-            opts.rightPanelCollapsed = not opts.rightPanelCollapsed
-        end
-        RelayoutPanels()
-    end)
-    return btn
-end
-
-local function BuildCollapseToggles(layout)
-    if layout.key == "comfortable" then
-        return
-    end
-    frame.btnCollapseLeft  = MakeCollapseToggle("LEFT",  layout.leftWidth,  "<", true)
-    frame.btnCollapseRight = MakeCollapseToggle("RIGHT", -layout.rightWidth, ">", false)
-end
-
-local function BuildCenterContent(L, C, layout)
+local function BuildCenterContent(L, C)
     local LP = 10
 
     ApplyTheme()
@@ -2678,8 +2174,8 @@ local function BuildCenterContent(L, C, layout)
     local centerRefs = CenterUI.Build({
         frame = frame,
         centerPanel = centerPanel,
-        guidePanel = guidePanel,
-        listPanel = listPanel,
+        guidePanel = centerPanel,
+        listPanel = centerPanel,
         createShell = CreateShell,
         themeRefs = themeRefs,
         localizer = L,
@@ -2689,16 +2185,16 @@ local function BuildCenterContent(L, C, layout)
         },
         bodyTextColor = (GetThemeDef().bodyText or GetThemeDef().cardBodyText),
         mutedTextColor = (GetThemeDef().mutedText or GetThemeDef().bodyText or GetThemeDef().cardBodyText),
-        layoutMode = layout.key,
+        layoutMode = LAYOUT.key,
         applyFontSize = ApplyFontSize,
         applyTextShadow = ApplyTextShadow,
-        cardHeight = layout.guideHeight,
+        cardHeight = LAYOUT.guideHeight,
         listSectionHeight = LIST_SECTION_H,
         headerHeight = HDR_H,
         listTopPad = LIST_TOP_PAD,
-        headerTopOffset = layout.listHeaderTop,
-        visibleRows = layout.maxVisibleRows,
-        initialRowPool = math.min(VISIBLE_ROWS, layout.maxVisibleRows),
+        headerTopOffset = LAYOUT.listHeaderTop,
+        visibleRows = LAYOUT.maxVisibleRows,
+        initialRowPool = math.min(VISIBLE_ROWS, LAYOUT.maxVisibleRows),
         getVisibleListRows = GetVisibleListRows,
         getFilteredList = function()
             return filteredList
@@ -2715,7 +2211,7 @@ local function BuildCenterContent(L, C, layout)
         refreshRows = MainWindow.RefreshRows,
         rebuildList = RebuildList,
         getSortKey = function()
-            return sortKey
+            return ListSortKey()
         end,
         setSortKey = function(value)
             sortKey = value
@@ -2751,19 +2247,16 @@ local function BuildCenterContent(L, C, layout)
             SelectStrategyByID(stratID, true)
             MainWindow.RefreshRows()
         end,
-        dismissOnboarding = DismissOnboarding,
-        doScan = DoScan,
     })
 
     bestStratCard = centerRefs.bestStratCard
     colHeaderBtns = centerRefs.colHeaderBtns
     listHost = centerRefs.listHost
     rowFrames = centerRefs.rowFrames
-    onboardingOverlay = centerRefs.onboardingOverlay
     frame.scrollBar = centerRefs.scrollBar
-    if workspace then workspace:AttachList(centerPanelShell, frame.scrollBar, dividerContainer, centerRefs.listSectionTitle, leftPanel) end
-    scrollBarTopOffset = layout.scrollBarTop
-    columnHeaderTopOffset = layout.listHeaderTop
+    workspace:AttachList(centerPanelShell, frame.scrollBar, centerRefs.listSectionTitle, leftPanelShell, leftPanel)
+    scrollBarTopOffset = LAYOUT.scrollBarTop
+    columnHeaderTopOffset = LAYOUT.listHeaderTop
     builtThemeKey = GetThemeKey()
     return centerRefs.scrollBar
 end
@@ -2893,16 +2386,14 @@ end
 local function Build()
     local L = GetL()
     local C = GAM.C
-    local layout = GetLayoutSpec()
-    InitializeMainFrame(L, C, layout)
+    InitializeMainFrame(L, C)
     if GAM.AHScan and GAM.AHScan.SetProgressCallback then
         GAM.AHScan.SetProgressCallback(function(done, total, isComplete)
             MainWindow.OnScanProgress(done, total, isComplete)
         end)
     end
-    BuildPanelSurfaces(L, layout)
-    BuildCollapseToggles(layout)
-    local sb = BuildCenterContent(L, C, layout)
+    BuildPanelSurfaces(L)
+    local sb = BuildCenterContent(L, C)
     FinalizeBuildOnShow(sb)
     ApplyTheme()
 end
@@ -2974,6 +2465,7 @@ function MainWindow.OnScanProgress(done, total, isComplete)
         frame.progBar:Hide()
         frame.progLabel:SetText("")
         SetScanningState(false)
+        workspace.OnScanFinished()
     else
         SetScanningState(true)
         if statusBarShell then statusBarShell:Show() end
@@ -2981,7 +2473,7 @@ function MainWindow.OnScanProgress(done, total, isComplete)
         frame.progBar:Show()
         if total and total > 0 then
             frame.progBar:SetValue(done / total)
-            frame.progLabel:SetText(string.format("%d / %d  " .. GAM.L["STATUS_SCANNING_PROG"], done, total))
+            frame.progLabel:SetText(string.format("%d / %d  " .. GAM.L[GAM.AHScan.IsScanning() and "STATUS_SCANNING_PROG" or "STATUS_SCAN_PAUSED"], done, total))
         else
             frame.progBar:SetValue(0)
             frame.progLabel:SetText(GAM.L["STATUS_QUEUING"])
@@ -3032,7 +2524,7 @@ function MainWindow.ApplyTheme()
         return
     end
     if frame and builtThemeKey and builtThemeKey ~= GetThemeKey() then
-        print("|cffff8800[GAM]|r " .. (GetL()["MSG_THEME_RELOAD"]
+        print("|cffff8800[GAF]|r " .. (GetL()["MSG_THEME_RELOAD"]
             or "Reload the UI to rebuild the selected theme layout."))
         return
     end
@@ -3040,7 +2532,7 @@ function MainWindow.ApplyTheme()
     if frame and frame:IsShown() then
         RelayoutPanels()
     end
-    for _, name in ipairs({ "PostingWindow", "HistoryWindow", "CraftPlanWindow" }) do
+    for _, name in ipairs({ "TodayWindow", "PostingWindow", "HistoryWindow", "CraftPlanWindow" }) do
         local window = GAM.UI[name]
         if window and window.Refresh then GAM.Log.Try("Window refresh", window.Refresh) end
     end
@@ -3064,6 +2556,7 @@ local function RefreshAll(repriceEverything, warmed)
     if leftPanel and leftPanel.refreshRankDropdown then
         leftPanel.refreshRankDropdown()
     end
+    if leftPanel and leftPanel.refreshIntermediates then leftPanel.refreshIntermediates() end
     if workspace then workspace:Refresh() end
     -- Re-populate inline detail if one was showing (e.g. after strat edit/delete)
     if rpDetail.currentStrat and rpDetail.root and rpDetail.root:IsShown() then
@@ -3096,12 +2589,13 @@ if GAM.Log and GAM.Log.Timed then MainWindow.RefreshStats = GAM.Log.Timed("Strat
 function MainWindow.Show()
     if not frame then Build() end
     if frame and builtThemeKey and builtThemeKey ~= GetThemeKey() then
-        print("|cffff8800[GAM]|r " .. (GetL()["MSG_THEME_RELOAD"]
+        print("|cffff8800[GAF]|r " .. (GetL()["MSG_THEME_RELOAD"]
             or "Reload the UI to rebuild the selected theme layout."))
     end
     RememberWindowState(true)
     frame:Show()
     WindowManager.Present(frame)
+    SyncScanProgressFromEngine()   -- a scan started elsewhere before this window existed
 end
 
 function MainWindow.Hide(preserveRememberedState)
@@ -3131,7 +2625,14 @@ end
 
 function MainWindow.OpenWorkspace(tab)
     MainWindow.Show()
-    if workspace then return workspace:Select(tab or workspace:GetTab()) end
+    return workspace:Select(tab or workspace:GetTab())
+end
+
+-- suggestedCrafts: the count Today suggests, offered next to the saved one.
+function MainWindow.OpenStrategy(stratID, suggestedCrafts)
+    if not MainWindow.OpenWorkspace("details") then return end
+    SelectStrategyByID(stratID)
+    DetailUI.Suggest(rpDetail, suggestedCrafts)
 end
 
 if GAM.CraftingStats and GAM.CraftingStats.AddProfessionNodeCaptureListener then

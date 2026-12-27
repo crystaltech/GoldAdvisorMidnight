@@ -13,6 +13,12 @@ function Query.IsThrottleReady()
         and C_AuctionHouse.IsThrottledMessageSystemReady()
 end
 
+-- Whether the client has the item's data. If not, this asks for it. The Auction
+-- House never answers a search for an item the client has not loaded.
+function Query.IsItemLoaded(itemKey)
+    return C_AuctionHouse.GetItemKeyInfo(itemKey) ~= nil
+end
+
 function Query.SendSearch(itemKey)
     if not (C_AuctionHouse and C_AuctionHouse.SendSearchQuery and itemKey) then
         return false, "SendSearchQuery unavailable"

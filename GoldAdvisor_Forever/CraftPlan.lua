@@ -12,7 +12,7 @@ local outsideResults   -- craft results already recorded outside the queue
 local function GetStopRepeat()
     return (C_TradeSkillUI and C_TradeSkillUI.StopRecipeRepeat) or StopTradeSkillRepeat
 end
-Plan.message = L("WF_PLAN_INTRO", "Add strategies from Details. Minimum final crafts are preserved.")
+Plan.message = L("WF_PLAN_INTRO", "Pick crafts on the Strats tab. Minimum final crafts are preserved.")
 Plan.messageKind = "summary"
 
 local function CharacterKey()
@@ -34,10 +34,26 @@ local function Notify(message, kind)
     if message then Plan.message, Plan.messageKind = message, kind end
     local ui = GAM.UI and GAM.UI.CraftPlanWindow
     if ui and ui.Refresh then ui.Refresh() end
+    -- Your other characters are told what this queue still has to buy.
+    GAM.OtherCharacters.SaveSoon()
 end
 Plan.Notify = Notify
 Plan.GetData = Data
 Plan.Count = Count
+-- The same plus what Quick Buy bought and is still in the mail.
+function Plan.Held(id)
+    local incoming = Data().incoming[id]
+    return Count(id) + (incoming and incoming.quantity or 0)
+end
+-- What to do about purchases the Auction House never confirmed, or nil without any.
+function Plan.UnconfirmedNotice()
+    local units = 0
+    for _, delivery in pairs(Data().incoming) do units = units + (delivery.unconfirmed or 0) end
+    if units == 0 then return nil end
+    return units == 1 and L("WF_UNCONFIRMED_ONE", "Check mailbox · 1 unit unconfirmed")
+        or L("WF_UNCONFIRMED_MANY", "Check mailbox · %d units unconfirmed", units)
+end
+
 function Plan.IsBusy() return pending ~= nil end
 function Plan.Project()
     local data = Data()
@@ -48,10 +64,7 @@ function Plan.Project()
             group[#group + 1] = plan
         end
     end
-    local function count(id)
-        return Count(id) + ((data.incoming[id] and data.incoming[id].quantity) or 0)
-    end
-    local projection = GAM.CraftPlanModel.Project(active, count, Count)
+    local projection = GAM.CraftPlanModel.Project(active, Plan.Held, Count)
     local uncertain = false
     for _, plan in ipairs(active) do if plan.needsReview then uncertain = true end end
     for _, plan in ipairs(extras) do
@@ -111,7 +124,8 @@ function Plan.Add(strat, patchTag, target)
     data.plans[#data.plans + 1] = snapshot
     local notes = {}
     notes[#notes + 1] = Plan.StockWarning(snapshot)
-    notes[#notes + 1] = Plan.ProfitWarning(result)
+    local profit = GAM.BatchInfo.Profit(strat.id, patchTag, snapshot.target)
+    notes[#notes + 1] = Plan.ProfitWarning(profit and profit / snapshot.target, strat, patchTag)
     notes[#notes + 1] = Plan.AvailabilityWarning(snapshot)
     notes[#notes + 1] = Plan.HistoryWarning(snapshot)
     notes[#notes + 1] = Plan.CooldownWarning(snapshot)
@@ -131,34 +145,40 @@ function Plan.MinProfit()
     local value = tonumber(GAM.db and GAM.db.options and GAM.db.options.minProfitPerCraft) or 0
     return value > 0 and value or nil
 end
-function Plan.ProfitWarning(result)
-    local minimum, perCraft = Plan.MinProfit(), result and tonumber(result.profitPerCraft)
+function Plan.ProfitWarning(perCraft, strat, patchTag)
+    local minimum = Plan.MinProfit()
+    if not perCraft or perCraft >= (minimum or 0) then return nil end
+    local result = GAM.PricingFacade.CalculateCurrent(strat, patchTag)
+    local note = GAM.Pricing.ExpectedSaleNote(result and result.outputs[1])
     -- A loss at today's prices is always worth a note (a Queue button or an
     -- old habit can add a strategy whose market has since dropped).
-    if perCraft and perCraft < 0 then
-        return L("WF_CURRENT_LOSS", "At current prices each craft loses %s.", GAM.Pricing.FormatPrice(math.floor(-perCraft)))
+    if perCraft < 0 then
+        local loss = GAM.Pricing.FormatPrice(math.floor(-perCraft))
+        return note and L("WF_LOSS_USUAL", "Each craft loses %s. %s", loss, note)
+            or L("WF_CURRENT_LOSS", "At current prices each craft loses %s.", loss)
     end
-    if not (minimum and perCraft) or perCraft >= minimum then return nil end
-    return L("WF_BELOW_MIN_PROFIT", "Profit per craft %s is below your minimum %s.",
+    local text = L("WF_BELOW_MIN_PROFIT", "Profit per craft %s is below your minimum %s.",
         GAM.Pricing.FormatPrice(math.floor(perCraft)), GAM.Pricing.FormatPrice(minimum))
+    return note and text .. " " .. note or text
 end
 -- A note when the Auction House did not have enough of a material at the
 -- last scan: the plan may stall at Quick Buy. The whole queue's need is
 -- compared (two plans can share a material), for the materials this plan
 -- uses. Vendor materials are skipped.
--- none: an item known to be unavailable right now (a purchase just failed),
--- whatever the last scan said: only what you own of it counts.
-function Plan.AvailabilityWarning(plan, none)
+-- refused: { itemID, scanWrong } of a purchase the Auction House just refused: nothing
+-- beyond what the scan saw counts, and with scanWrong only what you own does.
+function Plan.AvailabilityWarning(plan, refused)
     local scan = GAM.AHScan
     if not (scan and scan.GetRawScanSnapshot and GAM.CraftPlanModel) then return nil end
     local plans, included = {}, false
     for _, saved in ipairs(Data().plans) do
-        plans[#plans + 1] = saved
+        -- Extra crafts only use what is left over: they never buy.
+        if saved == plan or not saved.optionalExtra then plans[#plans + 1] = saved end
         if saved == plan then included = true end
     end
     if not included then plans[#plans + 1] = plan end
-    local ok, own = pcall(GAM.CraftPlanModel.Project, { plan }, Count)
-    local okAll, projection = pcall(GAM.CraftPlanModel.Project, plans, Count)
+    local ok, own = pcall(GAM.CraftPlanModel.Project, { plan }, Plan.Held)
+    local okAll, projection = pcall(GAM.CraftPlanModel.Project, plans, Plan.Held)
     if not (ok and okAll and type(own) == "table" and type(projection) == "table") then return nil end
     local uses = {}
     for _, buy in ipairs(own.buys or {}) do uses[buy.itemID] = true end
@@ -168,15 +188,18 @@ function Plan.AvailabilityWarning(plan, none)
         if buy then
         local vendor = GAM.VendorPrices and GAM.VendorPrices.IsVendorItem and GAM.VendorPrices.IsVendorItem(buy.itemID)
         local snapshot = not vendor and scan.GetRawScanSnapshot(buy.itemID)
-        if buy.itemID == none then snapshot = { prices = {} } end
-        if snapshot and snapshot.prices then
-            local listed = 0
-            for _, row in ipairs(snapshot.prices) do
-                listed = listed + math.max(0, (row.quantity or 0) - (row.mine and (tonumber(row.numMine) or 0) or 0))
-            end
+        local wasRefused = refused and refused.itemID == buy.itemID
+        if wasRefused and refused.scanWrong then snapshot = { prices = {} } end
+        local listed, full
+        if snapshot then
+            listed, full = GAM.AuctionHouseResults.BuyableUnits(snapshot.prices), snapshot.full ~= false
+        elseif not vendor then
+            listed, full = GAM.Pricing.BuyableUnits(buy.itemID)   -- after /reload: the saved number
+        end
+        if listed then
             -- A scan that stopped at the depth it needed (full == false) only
-            -- shows a lower bound: never call that short.
-            if listed < buy.quantity and snapshot.full ~= false then
+            -- shows a lower bound: never call that short, unless a purchase was refused.
+            if listed < buy.quantity and (wasRefused or full) then
                 short[#short + 1] = L("WF_SHORT_ITEM", "%d of %d %s", listed, buy.quantity,
                     buy.name or (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(buy.itemID)) or "?")
             end
@@ -184,24 +207,34 @@ function Plan.AvailabilityWarning(plan, none)
         end
     end
     if #short == 0 then return nil end
-    return L("WF_SHORT_ON_AH", "Only %s listed at your last scan; buying may stall. Lower the craft count or wait.",
+    return L("WF_SHORT_ON_AH", "Only %s listed at a normal price at your last scan; buying may stall. Lower the craft count or wait.",
         table.concat(short, ", ", 1, math.min(#short, 2)))
 end
 -- The largest craft count (at least the crafts done) whose materials the
 -- last scan showed on the Auction House, with the rest of the queue.
--- none: the item a purchase just failed on (see AvailabilityWarning).
-function Plan.FitCrafts(plan, none)
+-- refused: see AvailabilityWarning.
+function Plan.FitCrafts(plan, refused)
     local original = plan.target
     local low, high = plan.completed or 0, original
     plan.target = high
-    if not Plan.AvailabilityWarning(plan, none) then return high end
+    if not Plan.AvailabilityWarning(plan, refused) then return high end
     while low < high do
         local mid = math.floor((low + high + 1) / 2)
         plan.target = mid
-        if Plan.AvailabilityWarning(plan, none) then high = mid - 1 else low = mid end
+        if Plan.AvailabilityWarning(plan, refused) then high = mid - 1 else low = mid end
     end
     plan.target = original
     return low
+end
+
+-- How many of `crafts` new ones the last scan showed materials for, next to the queue.
+function Plan.CraftsListed(strat, patchTag, crafts)
+    local result = GAM.PricingFacade.CalculateCurrent(strat, patchTag)
+    -- Errors for a craft that cannot be planned; Add then says why, so it limits nothing here.
+    local ok, plan = pcall(GAM.Pricing.BuildCraftPlanSnapshot, strat, patchTag, result)
+    if not ok then return crafts end
+    plan.target = crafts
+    return Plan.FitCrafts(plan)
 end
 
 -- The purchase of itemID just failed. When the last scan showed less than
@@ -210,12 +243,10 @@ end
 function Plan.MarkShort(plan, itemID, requested)
     plan.marketShort = { itemID = itemID, at = GetServerTime and GetServerTime() or 0 }
     local snapshot = GAM.AHScan and GAM.AHScan.GetRawScanSnapshot and GAM.AHScan.GetRawScanSnapshot(itemID)
-    local listed = 0
-    for _, row in ipairs(snapshot and snapshot.prices or {}) do
-        listed = listed + math.max(0, (row.quantity or 0) - (row.mine and (tonumber(row.numMine) or 0) or 0))
-    end
+    local results = GAM.AuctionHouseResults
+    local listed = snapshot and results.GetListedQuantity(results.OthersRows(snapshot.prices)) or 0
     local scanWrong = not snapshot or listed >= (requested or math.huge)
-    plan.marketShort.fit = math.min(plan.target, Plan.FitCrafts(plan, scanWrong and itemID or nil))
+    plan.marketShort.fit = math.min(plan.target, Plan.FitCrafts(plan, { itemID = itemID, scanWrong = scanWrong }))
 end
 
 -- Lower a short plan to what the Auction House can supply.
@@ -308,8 +339,22 @@ function Plan.EstimatePurchaseCost(strat, patchTag, result)
     return total
 end
 
+-- Takes what `quantity` of a node's item was made of off the used materials.
+local function LeaveOut(plan, node, quantity, used)
+    for _, reagent in ipairs(node.reagents) do
+        local needed = reagent.quantity * quantity / node.baseYield
+        local have = used[reagent.itemID] or 0
+        local bought = math.min(needed, have)
+        used[reagent.itemID] = have > bought and have - bought or nil
+        local producer = reagent.producer and plan.nodes[reagent.producer]
+        if producer and needed > bought then LeaveOut(plan, producer, needed - bought, used) end
+    end
+end
+
 -- Materials the plan's batches used, less the intermediate items the plan
 -- crafted itself (their materials are already counted; bought ones are not).
+-- Until the plan is finished, intermediates made ahead are left out with their
+-- materials: they are not in what it made so far.
 -- nil for plans from before tracking.
 function Plan.UsedMaterials(plan)
     if not plan.consumed then return nil end
@@ -317,6 +362,14 @@ function Plan.UsedMaterials(plan)
     for itemID, qty in pairs(plan.consumed) do
         local bought = qty - (crafted[itemID] or 0)
         if bought > 0 then used[itemID] = bought end
+    end
+    if plan.completed < plan.target then
+        for key, node in pairs(plan.nodes) do
+            for _, itemID in ipairs(key ~= plan.root and node.outputs or {}) do
+                local ahead = (crafted[itemID] or 0) - (plan.consumed[itemID] or 0)
+                if ahead > 0 then LeaveOut(plan, node, ahead, used) end
+            end
+        end
     end
     return next(used) and used or nil
 end
@@ -470,7 +523,7 @@ end
 function Plan.BeginProgressReview(plan)
     if pending then return false end
     plan.needsReview = true
-    Notify(L("WF_REVIEW_TOTAL", "Confirm this plan's total completed final crafts, including any crafted outside GAM."))
+    Notify(L("WF_REVIEW_TOTAL", "Confirm this plan's total completed final crafts, including any crafted outside GAF."))
     return true
 end
 
@@ -639,7 +692,7 @@ function Plan.Preflight(task)
     end
     if info.supportsQualities then
         if not task.node.targetQuality then
-            return nil, L("WF_SAVED_RANK_UNKNOWN", "Saved output rank is unknown. Refresh Recipe in Details, then use the current setup here."), "setup-mismatch"
+            return nil, L("WF_SAVED_RANK_UNKNOWN", "Saved output rank is unknown. On the Strats tab, press Refresh Recipe for it, then use the current setup here."), "setup-mismatch"
         end
         local operation = api.GetCraftingOperationInfo(task.node.recipeID, allocation,
             target and C_Item.GetItemGUID(target) or nil, false)
@@ -759,7 +812,7 @@ function Plan.OnEvent(event, ...)
             for _, plan in ipairs(data.plans) do
                 if plan.completed < plan.target and plan.nodes[plan.root].recipeID == recipeID then
                     plan.needsReview = true
-                    Notify(L("WF_OUTSIDE_CRAFT", "Crafted outside GAM. Confirm total completed crafts for the matching queued plan before continuing."))
+                    Notify(L("WF_OUTSIDE_CRAFT", "Crafted outside GAF. Confirm total completed crafts for the matching queued plan before continuing."))
                 end
             end
         end
@@ -869,17 +922,11 @@ function Plan.OpenBuys(projection)
 end
 
 -- What the queue's materials still to buy cost, at the prices Quick Buy
--- expects (vendor or Auction House).
+-- expects (vendor or Auction House), and how many of them have no price
+-- (counted as nothing in that total).
 function Plan.OpenBuysCost()
-    local resolve = GAM.VendorPrices and GAM.VendorPrices.ResolvePurchase
-    local total = 0
-    for _, entry in ipairs(Plan.OpenBuys()) do
-        local unit
-        if resolve then unit = select(2, resolve(entry.itemID, entry.quantity)) end
-        unit = tonumber(unit) or (GAM.Pricing and GAM.Pricing.GetUnitPrice and GAM.Pricing.GetUnitPrice(entry.itemID)) or 0
-        total = total + unit * entry.quantity
-    end
-    return math.floor(total)
+    local total, unpriced = GAM.CraftPlanBudget.PriceBuys(Plan.OpenBuys())
+    return math.floor(total), unpriced
 end
 
 -- A note when the queue's materials cost more than the gold on hand: Quick
@@ -912,7 +959,7 @@ function Plan.CreateShoppingList(itemID)
                     for _, node in pairs(plan.nodes) do
                         for _, reagent in ipairs(node.reagents) do
                             if reagent.itemID == entry.itemID then
-                                return false, L("WF_REVIEW_BEFORE_BUY", "Confirm completed crafts in Craft Queue before buying more of this plan's materials.")
+                                return false, L("WF_REVIEW_BEFORE_BUY", "Confirm completed crafts on the Queue tab before buying more of this plan's materials.")
                             end
                         end
                     end
@@ -952,14 +999,16 @@ function Plan.CreateShoppingList(itemID)
             end
         end
         Notify()
-        return L("QB_SHORT_STOPPED", "Not enough %s on the Auction House: stopped buying for %s. Lower it in the Craft Queue, or retry later.",
+        return L("QB_SHORT_STOPPED", "Not enough %s on the Auction House: stopped buying for %s. Lower it on the Queue tab, or retry later.",
             entry.name or (C_Item.GetItemNameByID and C_Item.GetItemNameByID(entry.itemID)) or "?", table.concat(names, ", "))
     end
-    list.onPurchased = function(entry, quantity, fromVendor)
+    list.onPurchased = function(entry, quantity, fromVendor, unconfirmed)
         if fromVendor then return end
         local incoming = Data().incoming
         incoming[entry.itemID] = incoming[entry.itemID] or { quantity = 0, before = Count(entry.itemID) }
-        incoming[entry.itemID].quantity = incoming[entry.itemID].quantity + quantity
+        local delivery = incoming[entry.itemID]
+        delivery.quantity = delivery.quantity + quantity
+        if unconfirmed then delivery.unconfirmed = (delivery.unconfirmed or 0) + quantity; return end
         Notify(L("WF_PURCHASE_RECORDED", "Auction purchase recorded. Collect it from the mailbox before crafting."))
     end
     return list
@@ -1014,6 +1063,14 @@ function Plan.RepairExtraUse(extras, sources)
         end
     end
     return fixed
+end
+
+-- Whether the player is casting this recipe now. Where the client hides the spell (it
+-- may in combat), a cast counts as this one.
+local function IsCasting(recipeID)
+    local spellID = select(9, UnitCastingInfo("player"))
+    if issecretvalue and issecretvalue(spellID) then return true end
+    return spellID == recipeID
 end
 
 function Plan.Init()
@@ -1073,8 +1130,11 @@ function Plan.Init()
         if elapsed < 0.25 then return end
         elapsed = 0
         if pending then
+            local casting = IsCasting(pending.task.node.recipeID)
+            -- Counted from the end of the cast bar: a finished craft is reported a moment
+            -- after it, and one craft can take ten seconds or more.
+            if casting then pending.lastActivity = GetTime() end
             local idle = GetTime() - pending.lastActivity
-            local casting = UnitCastingInfo and UnitCastingInfo("player")
             if not casting and idle > 1 and (pending.ended or pending.stopping or pending.confirmed >= pending.requested) then
                 EndBatch()
             elseif not casting and idle > 10 then

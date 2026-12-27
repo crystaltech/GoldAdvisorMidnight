@@ -37,25 +37,29 @@ local DB_DEFAULTS = {
         shallowFillQty      = GAM.C.DEFAULT_FILL_QTY,
         goldReservePct      = GAM.C.DEFAULT_GOLD_RESERVE_PCT,
         uiScale             = GAM.C.DEFAULT_UI_SCALE,
+        fadeWhileMoving     = true,    -- the main window is see-through while the character moves
         v2PricingMode        = GAM.C.DEFAULT_V2_PRICING_MODE,
         -- Manual input prices: off by default; kept for the session only unless saved.
         manualPricesEnabled = false,
         manualPricesKeep    = false,
         -- BoE gear strategies (sold one at a time): off by default.
         includeBoE          = false,
+        gearOnly            = false,   -- the Strats list shows gear only (while it is included)
         -- Price scans skip strategies dimmed as uncraftable (not learned / no profession).
         scanSkipUncraftable = true,
         -- Per-session panel state
-        hasSeenOnboarding   = false,   -- set true after first onboarding dismiss
-        leftPanelCollapsed  = false,   -- left panel collapse state
-        rightPanelCollapsed = false,   -- right panel collapse state
-        compactMode         = false,   -- show only strategy detail panel
+        compactMode         = false,   -- the window was last left narrow
+        workspaceTab        = "today", -- the last tab open; new players start on Today
+        itemTooltips        = true,    -- craft cost, profit and stock on item tooltips
         -- AH window behavior
         rememberAHWindowState = true,  -- reopen on AH open if the window was last left open
         lastAHWindowOpen    = true,    -- remembered main window state across AH sessions
     },
     patch      = {},
     priceCache = {},
+    characterStock = {}, -- [GUID] = { name, faction, held, at } (OtherCharacters.lua)
+    altMailItems = {},   -- [sender GUID][recipient GUID][itemID] = true (AltMail.lua)
+    priceHistory = {},   -- [realmKey][itemID][day] = the day's average lowest price (PriceHistory.lua)
     scanState  = {},
     itemKeyDB  = {},   -- persisted full AH itemKeys discovered via browse fallback
     vendorPriceCache = {
@@ -78,19 +82,42 @@ local DB_DEFAULTS = {
 -- Each entry: { dataVersion = N, migrate = function(db) ... end }
 -- GoldAdvisorForeverDB starts at dataVersion 1; Midnight's upgrade steps
 -- (dataVersion 2-22) never applied to it. Add Forever migrations here.
-local MIGRATIONS = {}
+local MIGRATIONS = {
+    -- Auction lengths were labelled 12/24/48 hours (Midnight's), but Forever's
+    -- three choices are 2/8/24: same auctions, right hours.
+    { dataVersion = 2, migrate = function(db)
+        local HOURS = { [12] = 2, [24] = 8, [48] = 24 }
+        local posting = db.options.posting
+        if type(posting) == "table" then posting.duration = HOURS[posting.duration] end
+        for _, character in pairs(db.craftHistory and db.craftHistory.characters or {}) do
+            for _, event in ipairs(character.events or {}) do
+                if event.kind == "post" then event.duration = HOURS[event.duration] end
+            end
+            -- Posts still to be confirmed are recorded later with the length kept here.
+            for _, post in ipairs(character.waiting and character.waiting.posts or {}) do
+                post.duration = HOURS[post.duration]
+            end
+        end
+    end },
+}
 
+-- Each step works on a copy that replaces the data only when the whole step went
+-- through: one that fails halfway would otherwise convert the same values again at
+-- the next login.
 local function RunMigrations(db)
     for _, m in ipairs(MIGRATIONS) do
         local current = tonumber(db.dataVersion) or 0
         if current < m.dataVersion then
             GAM.Log.Info("Migrating DB to dataVersion %d", m.dataVersion)
-            local ok, err = pcall(m.migrate, db)
+            local upgraded = CopyTable(db)
+            local ok, err = pcall(m.migrate, upgraded)
             if not ok then
                 GAM.Log.Warn("Migration %d failed: %s", m.dataVersion, tostring(err))
                 return false, err
             else
-                db.dataVersion = m.dataVersion
+                upgraded.dataVersion = m.dataVersion
+                wipe(db)
+                for key, value in pairs(upgraded) do db[key] = value end
             end
         end
     end
@@ -152,12 +179,18 @@ end
 
 -- ===== Realm key =====
 -- Forever: one price book per megaserver market (Alliance, Horde or the
--- cross-faction Neutral AH). GAM.Market resets the cached key on a switch.
+-- cross-faction Neutral AH).
+function GAM:GetMarketKey(market)
+    local server = self:GetServerID()
+    return server .. "-" .. market
+end
+
+-- The active market's key. GAM.Market resets the cached one on a switch.
 function GAM:GetRealmKey()
     if self.realmKey then return self.realmKey end
-    local server, known = self:GetServerID()
+    local _, known = self:GetServerID()
     local market = (self.Market and self.Market.GetActive()) or UnitFactionGroup("player") or "Neutral"
-    local key = server .. "-" .. market
+    local key = self:GetMarketKey(market)
     if known then self.realmKey = key end
     return key
 end
@@ -204,6 +237,9 @@ handlers["ADDON_LOADED"] = function(self, _, name)
     self.db = _G[DB_GLOBAL_NAME]
     self.db.options = type(self.db.options) == "table" and self.db.options or {}
 
+    -- Before the migrations: Init empties the log, which would lose their warnings.
+    self.Log.Init(self.C.LOG_RING_SIZE, self.db.options.debugVerbosity)
+
     local migrationsOK = RunMigrations(self.db)
     if not migrationsOK then
         GAM.Log.Warn("Database migration stopped; defaults will fill only missing fields")
@@ -213,9 +249,7 @@ handlers["ADDON_LOADED"] = function(self, _, name)
     -- Update addonVersion in DB
     self.db.addonVersion = GAM.C.ADDON_VERSION
 
-    -- Init Log with saved options
     local opts = self.db.options
-    self.Log.Init(self.C.LOG_RING_SIZE, opts.debugVerbosity)
 
     -- Init Importer (loads strat tables)
     self.Importer.Init()
@@ -265,12 +299,15 @@ handlers["PLAYER_LOGIN"] = function(self)
     if self.Posting and self.Posting.Init then self.Posting.Init() end
     if self.PostingMail and self.PostingMail.Init then self.PostingMail.Init() end
     if self.HistoryCapture and self.HistoryCapture.Init then self.HistoryCapture.Init() end
+    GAM.Log.Try("Other characters start-up", self.OtherCharacters.Init)
+    GAM.Log.Try("Mail to your characters start-up", self.AltMail.Init)
+    GAM.Log.Try("Item tooltip start-up", self.UI.ItemTooltip.Init)
     if self.CraftPlan and self.CraftPlan.Init then GAM.Log.Try("Craft Queue start-up", self.CraftPlan.Init) end
     -- Expired auctions and Auction House mail about to run out, on any character.
     if self.Stock and self.Stock.Reminders and C_Timer and C_Timer.After then
         C_Timer.After(8, function()
             local ok, lines = pcall(self.Stock.Reminders)
-            for _, line in ipairs(ok and lines or {}) do print("|cffffd100[GAM]|r " .. line) end
+            for _, line in ipairs(ok and lines or {}) do print("|cffffd100[GAF]|r " .. line) end
         end)
     end
     -- Pre-warm WoW item cache for all strat itemIDs so crafting quality API
@@ -446,7 +483,15 @@ handlers["COMMODITY_PRICE_UNAVAILABLE"] = function(self)
     end
 end
 
+-- Comes right before COMMODITY_PURCHASE_SUCCEEDED and, unlike it, names the purchase.
+handlers["AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION"] = function(self, _, itemName, quantity)
+    if self.HistoryCapture and self.QuickBuy then
+        self.HistoryCapture.OnPurchaseNamed(itemName, quantity)
+    end
+end
+
 handlers["COMMODITY_PURCHASE_SUCCEEDED"] = function(self)
+    if self.HistoryCapture and self.HistoryCapture.IsAnswerLate() then return end
     if self.QuickBuy and self.QuickBuy.OnPurchaseSucceeded then
         self.QuickBuy.OnPurchaseSucceeded()
     end
@@ -475,6 +520,7 @@ GAM:RegisterEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
 GAM:RegisterEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED")
 GAM:RegisterEvent("COMMODITY_PRICE_UPDATED")
 GAM:RegisterEvent("COMMODITY_PRICE_UNAVAILABLE")
+GAM:RegisterEvent("AUCTION_HOUSE_SHOW_COMMODITY_WON_NOTIFICATION")
 GAM:RegisterEvent("COMMODITY_PURCHASE_SUCCEEDED")
 GAM:RegisterEvent("COMMODITY_PURCHASE_FAILED")
 
@@ -504,43 +550,38 @@ SlashCmdList[slashKey] = function(input)
         end
         if GAM.UI and GAM.UI.LevelingWindow then GAM.UI.LevelingWindow.Show(profession) end
     elseif cmd == "help" then
-        print("|cffff8800[GAM]|r " .. GAM.L["MSG_COMMAND_HELP"])
+        print("|cffff8800[GAF]|r " .. GAM.L["MSG_COMMAND_HELP"])
     elseif cmd == "globalstartqty" then
         if argument == "" then
             local qty = GAM.State and GAM.State.GetGlobalStartingCrafts
                 and GAM.State.GetGlobalStartingCrafts()
                 or GAM.C.DEFAULT_STARTING_CRAFTS
             print(string.format(
-                "|cffff8800[GAM%s]|r Global starting crafts: %d. Usage: %s globalstartqty <quantity>",
+                "|cffff8800[GAF%s]|r Global starting crafts: %d. Usage: %s globalstartqty <quantity>",
                 "", qty, primarySlash))
             return
         end
 
         local qty, err = GAM.State.SetGlobalStartingCrafts(argument)
         if not qty then
-            print("|cffff8800[GAM]|r " .. tostring(err))
+            print("|cffff8800[GAF]|r " .. tostring(err))
             return
         end
         if GAM.UI and GAM.UI.MainWindow and GAM.UI.MainWindow.Refresh then
             GAM.UI.MainWindow.Refresh()
         end
-        if GAM.UI and GAM.UI.StrategyDetail
-                and GAM.UI.StrategyDetail.IsShown and GAM.UI.StrategyDetail.Refresh
-                and GAM.UI.StrategyDetail.IsShown() then
-            GAM.UI.StrategyDetail.Refresh()
-        end
         if GAM.Settings and GAM.Settings.Refresh then
             GAM.Settings.Refresh()
         end
         print(string.format(
-            "|cffff8800[GAM]|r Global starting crafts set to %d. Per-strategy values are unchanged.",
+            "|cffff8800[GAF]|r Global starting crafts set to %d. Per-strategy values are unchanged.",
             qty))
     elseif cmd == "" then
         if GAM.UI and GAM.UI.MainWindow then
             GAM.UI.MainWindow.Toggle()
         end
     else
-        print("|cffff8800[GAM]|r " .. GAM.L["MSG_UNKNOWN_COMMAND"])
+        print("|cffff8800[GAF]|r " .. GAM.L["MSG_UNKNOWN_COMMAND"])
     end
 end
 

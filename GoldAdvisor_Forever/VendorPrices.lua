@@ -137,25 +137,23 @@ function VendorPrices.GetPrice(itemID)
     return nil
 end
 
-function VendorPrices.GetResolvedCatalog()
-    local resolved = {}
-    for itemID, price in pairs((GAM.C and GAM.C.VENDOR_PRICES) or {}) do
-        resolved[itemID] = VendorPrices.GetLivePrice(itemID) or SeenPrice(itemID) or price
-    end
-    local data = GAM.db and GAM.db.worldData
-    for itemID in pairs(data and data.vendorItems or {}) do
-        if not resolved[itemID] then resolved[itemID] = VendorPrices.GetLivePrice(itemID) or SeenPrice(itemID) end
-    end
-    return resolved
+-- What a vendor pays for one crafted item when that beats selling it at `price` on the
+-- Auction House after its cut; otherwise nil.
+function VendorPrices.PaysMore(itemID, price, cut)
+    local vendor = itemID and GAM.ForeverVendorSell and GAM.ForeverVendorSell[itemID]
+    return vendor and price and vendor > price * (1 - cut) and vendor or nil
 end
 
 -- Always resolve the current merchant slot; cached prices cannot identify stock.
 local merchantOpen
-function VendorPrices.GetMerchantOffer(itemID)
+function VendorPrices.IsMerchantOpen()
     -- Merchant addons may hide Blizzard's frame while the merchant is open.
-    local open = merchantOpen
-    if open == nil then open = MerchantFrame and MerchantFrame:IsShown() end
-    if not open or type(GetMerchantNumItems) ~= "function" then return nil end
+    if merchantOpen == nil then return MerchantFrame ~= nil and MerchantFrame:IsShown() end
+    return merchantOpen
+end
+
+function VendorPrices.GetMerchantOffer(itemID)
+    if not VendorPrices.IsMerchantOpen() or type(GetMerchantNumItems) ~= "function" then return nil end
     for index = 1, (GetMerchantNumItems() or 0) do
         if GetMerchantItemIDSafe(index) == tonumber(itemID) then
             local price, bundle, extended = GetMerchantItemPrice(index)
@@ -180,6 +178,8 @@ function VendorPrices.GetMerchantOffer(itemID)
 end
 
 -- Compare actual purchase sources, excluding manual and CraftSim valuations.
+-- Returns "vendor" or "auction", the unit price and its basis; for a vendor also
+-- the gold that leaves your bags, since packs are sold whole.
 function VendorPrices.ResolvePurchase(itemID, quantity, quotedTotal, offer)
     local vendor, basis, observation = VendorPrices.GetPrice(itemID)
     if offer then vendor, basis, observation = offer.unitPrice, "live", {stackCount = offer.bundle} end
@@ -195,7 +195,7 @@ function VendorPrices.ResolvePurchase(itemID, quantity, quotedTotal, offer)
             stale = not snapshot.ts or (GetTimestamp() - snapshot.ts) > (GAM.C.PRICE_STALE_SECONDS or 600)
             -- Compare the full fill cost, without the pricing model's outlier trim.
             local remaining, total = quantity, 0
-            for _, row in ipairs(snapshot.prices or {}) do
+            for _, row in ipairs(GAM.AuctionHouseResults.OthersRows(snapshot.prices)) do
                 local take = math.min(remaining, math.max(0, tonumber(row.quantity) or 0))
                 if tonumber(row.unitPrice) and row.unitPrice > 0 then
                     total = total + take * row.unitPrice
@@ -203,17 +203,30 @@ function VendorPrices.ResolvePurchase(itemID, quantity, quotedTotal, offer)
                 end
                 if remaining <= 0 then break end
             end
-            if remaining > 0 then return vendor and "vendor" or "auction", vendor, basis end
+            if remaining > 0 then return vendor and "vendor" or "auction", vendor, basis, vendorTotal end
             auction = total / quantity
         end
     end
-    if not auction and not quotedTotal and quantity == 1 and GAM.Pricing and GAM.Pricing.GetUnitPrice then
+    -- The saved lowest price, unless it can be the player's own auction.
+    if not auction and not quotedTotal and quantity == 1 and GAM.Pricing and GAM.Pricing.GetUnitPrice
+            and GAM.Pricing.BuyableUnits(itemID) == GAM.Pricing.ListedUnits(itemID) then
         auction, stale = GAM.Pricing.GetUnitPrice(itemID, quantity <= 1)
     end
+    local least, most
+    if auction and not quotedTotal then
+        least, most = GAM.Pricing.QuotesSinceScan(itemID, quantity)
+        auction = math.max(auction, least or 0)
+        -- At a vendor, a quote for more also counts for fewer: a purchase half done there
+        -- is not sent back on the word of the older scan.
+        if offer and most then auction = math.max(auction, most) end
+    end
     if auction and auction > 0 and not stale and (not vendorTotal or auction * quantity < vendorTotal) then
+        -- More units were quoted above the vendor's price. Fewer may still be cheaper here,
+        -- which only a new quote can say; until then, count on what the vendor asks.
+        if most then auction = math.max(auction, math.min(most, vendorTotal and vendorTotal / quantity or most)) end
         return "auction", auction, basis
     end
-    return vendor and "vendor" or "auction", vendor, basis
+    return vendor and "vendor" or "auction", vendor, basis, vendorTotal
 end
 
 -- A live merchant offer may differ from the cached vendor price. Compare its

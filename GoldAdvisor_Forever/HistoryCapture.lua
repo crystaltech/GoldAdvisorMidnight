@@ -1,6 +1,6 @@
 -- GoldAdvisor_Forever/HistoryCapture.lua
--- Records posts, cancels, purchases and collected Auction House mail into
--- the crafting history, whichever addon or window the player uses.
+-- Records posts, cancels, purchases, collected Auction House mail and crafts
+-- sold to a vendor into the crafting history, whichever addon or window the player uses.
 -- Blizzard's own functions are hooked (hooksecurefunc runs after them and
 -- cannot change them), so nothing has to be guessed afterwards from auction
 -- lists or inbox reads.
@@ -10,14 +10,15 @@ local ADDON_NAME, GAM = ...
 local Capture = {}
 GAM.HistoryCapture = Capture
 
-local CONFIRM_SECONDS = 10   -- a post, cancel or purchase not confirmed by then failed
+local CONFIRM_SECONDS = 10   -- a post, cancel, purchase or vendor sale not confirmed by then failed
 local UNDO_SECONDS = 2       -- an error this soon after a collect or vendor buy means it failed
-local REPEAT_SECONDS = 60    -- safety expiry for the double-click guard below
 local MAIL_DAYS = 30
 local LEGACY_DAYS = 31
-local HOURS = { [1] = 12, [2] = 24, [3] = 48 }
+local DISENCHANT_SPELL = GAM.Disenchant.SPELL
+local NEW_MAIL_SECONDS = 5   -- a mail this much newer than the last read's newest has just arrived
 
-local state = { quote = nil, buying = nil, recorded = {}, collected = {} }
+local state = { quote = nil, buying = nil, recorded = {}, collected = {}, held = {}, newest = {}, inboxCount = 0,
+    selling = {}, buyingBack = {}, lootVendored = {} }
 Capture.state = state
 
 local function Clock() return GetTime and GetTime() or 0 end
@@ -58,8 +59,11 @@ end
 
 -- A record that a following error message can still undo (only what this
 -- call added: the line may have merged with an earlier one).
-local function Remember(event, added)
-    if event then state.recorded[#state.recorded + 1] = { event = event, added = added, at = Clock() } end
+-- restore: puts back what the record used up, when the game refused it.
+local function Remember(event, added, restore)
+    if event then
+        state.recorded[#state.recorded + 1] = { kind = event.kind, event = event, added = added, restore = restore, at = Clock() }
+    end
     return event
 end
 
@@ -131,7 +135,8 @@ local function RecordPost(post, auctionID)
     if auctionID and PostRecorded(auctionID) then return end
     History().Record("post", { itemID = post.itemID, qty = post.qty, copper = post.deposit,
         unitPrice = post.unitPrice, duration = post.duration, othersAtPrice = post.othersAtPrice,
-        postedLocal = post.postedLocal, auctionID = auctionID, source = post.source, t = post.t })
+        postedLocal = post.postedLocal, auctionID = auctionID, source = post.source, t = post.t,
+        itemSuffix = post.itemSuffix, name = post.name })
 end
 
 local function OnPostCall(isItem, location, durationEnum, qty, price, buyout)
@@ -146,14 +151,17 @@ local function OnPostCall(isItem, location, durationEnum, qty, price, buyout)
     end
     local posting, model = GAM.Posting, GAM.PostingModel
     local own = posting and posting.session.pending
+    local suffix = isItem and GAM.Gear.SuffixAt(location) or 0
+    if suffix == 0 then suffix = nil end
     local _, _, prices
-    if posting and posting.Listing then _, _, prices = posting.Listing(itemID) end
+    if posting and posting.Listing then _, _, prices = posting.Listing(itemID, GAM.Gear.LevelAt(location, itemID), suffix) end
     list[#list + 1] = {
-        itemID = itemID, qty = qty, unitPrice = unit, duration = HOURS[durationEnum], t = Now(),
+        itemID = itemID, qty = qty, unitPrice = unit, duration = model and model.DURATION_HOURS[durationEnum], t = Now(),
         postedLocal = time and time() or nil,
         deposit = Deposit(location, itemID, durationEnum, qty, isItem),
         othersAtPrice = prices and model and model.OthersAtPrice(prices, unit) or nil,
         source = not (own and own.kind == "post" and own.itemID == itemID) and "other" or nil,
+        itemSuffix = suffix, name = suffix and GAM.Gear.VersionName(suffix, C_Item.GetItemLink(location)),
     }
 end
 
@@ -172,39 +180,32 @@ end
 local function FindOwned(auctionID)
     local posting = GAM.Posting
     for _, auction in ipairs(posting and posting.session.auctions or {}) do
-        if auction.auctionID == auctionID then return auction.itemID, auction.qty, auction.deposit end
+        if auction.auctionID == auctionID then return auction.itemID, auction.qty, auction.deposit, auction.itemSuffix end
     end
     local api = C_AuctionHouse
     for index = 1, api and api.GetNumOwnedAuctions and api.GetNumOwnedAuctions() or 0 do
         local ok, info = pcall(api.GetOwnedAuctionInfo, index)
         if ok and info and info.auctionID == auctionID and info.status == 0 then
-            return info.itemKey and info.itemKey.itemID, info.quantity
+            return info.itemKey and info.itemKey.itemID, info.quantity, nil, info.itemKey and info.itemKey.itemSuffix
         end
     end
 end
 
-local function LastPostDuration(itemID)
-    local events = History() and History().Events({ kind = "post", itemID = itemID }) or {}
-    return events[#events] and events[#events].duration or nil
-end
-
 local function OnCancelCall(auctionID)
     local list = Waiting("cancels")
-    local itemID, qty, deposit = FindOwned(auctionID)
+    local itemID, qty, deposit, itemSuffix = FindOwned(auctionID)
     if not (itemID and qty and Capture.IsOutput(itemID)) then
         list[#list + 1] = { skip = true, t = Now() }
         return
     end
-    local posting = GAM.Posting
-    if not deposit and posting and posting.Deposit then
-        deposit = posting.Deposit(itemID, qty, LastPostDuration(itemID) or posting.Options().duration)
-    end
+    deposit = deposit or GAM.Posting.AuctionDeposit(auctionID, itemID, qty)
     local api = C_AuctionHouse
     local ok, cost = false, nil
     if api and api.GetCancelCost then ok, cost = pcall(api.GetCancelCost, auctionID) end
     Debug("History cancel sent: auctionID=%s deposit=%s cancelCost=%s", tostring(auctionID), tostring(deposit),
         tostring(ok and cost or nil))
-    list[#list + 1] = { auctionID = auctionID, itemID = itemID, qty = qty, deposit = deposit or 0, t = Now() }
+    list[#list + 1] = { auctionID = auctionID, itemID = itemID, itemSuffix = itemSuffix, qty = qty,
+        deposit = deposit, t = Now() }
 end
 
 function Capture.OnAuctionCancelled()
@@ -230,7 +231,7 @@ function Capture.Settle(active, sold)
         if not PostRecorded(auction.auctionID) then
             for _, post in ipairs(posts) do
                 if not post.skip and post.itemID == auction.itemID and post.qty == auction.qty
-                        and post.unitPrice == auction.price then
+                        and post.unitPrice == auction.price and GAM.Gear.SuffixFits(post.itemSuffix, auction.itemSuffix) then
                     RecordPost(post, auction.auctionID)
                     Remove(posts, post)
                     break
@@ -279,21 +280,26 @@ function Capture.OnPriceUpdated(_, totalPrice)
 end
 
 local function OnConfirmPurchase(itemID, qty)
+    state.answerIsLate = false   -- also when the answer to this one comes without a name
     local quote = state.quote
     itemID, qty = tonumber(itemID), tonumber(qty)
-    if not (quote and quote.itemID == itemID and quote.total and qty and qty > 0) then return end
+    if not (quote and quote.itemID == itemID and qty and qty > 0) then return end
     -- Quick Buy notes its own purchases, with the plans it bought for.
     if GAM.quickBuyConfirming then state.buying = nil; return end
     local material, needs = Capture.MaterialNeeds(itemID)
-    if not material then state.buying = nil; return end
-    local total = quote.qty == qty and quote.total or math.floor(quote.total * qty / math.max(1, quote.qty or qty))
-    state.buying = { itemID = itemID, qty = qty, total = total, needs = needs, at = Clock() }
+    -- Unknown when another addon confirms before this file has seen the price event.
+    local total = quote.total
+    if total and quote.qty ~= qty then total = math.floor(total * qty / math.max(1, quote.qty or qty)) end
+    state.buying = { itemID = itemID, qty = qty, total = total, material = material, needs = needs, at = Clock() }
 end
 
 function Capture.OnPurchaseResult(succeeded)
+    if succeeded and state.answerIsLate then return end
     local buying = state.buying
     state.buying, state.quote = nil, nil
-    if not (succeeded and buying and History()) or Clock() - buying.at > CONFIRM_SECONDS * 3 then return end
+    if not (succeeded and buying) or Clock() - buying.at > CONFIRM_SECONDS * 3 then return end
+    GAM.AHScan.TakeBought(buying.itemID, buying.qty)
+    if not (buying.material and History()) then return end
     Capture.ExpectPurchase(buying.itemID, buying.qty, buying.total, buying.needs)
 end
 
@@ -316,7 +322,8 @@ local function PendingBuys()
 end
 Capture.PendingBuys = PendingBuys
 
-function Capture.ExpectPurchase(itemID, qty, total, plans)
+-- unconfirmed: the Auction House never said that it went through.
+function Capture.ExpectPurchase(itemID, qty, total, plans, unconfirmed)
     itemID, qty = tonumber(itemID), math.floor(tonumber(qty) or 0)
     if not (itemID and qty > 0) then return end
     local list = PendingBuys()
@@ -325,7 +332,68 @@ function Capture.ExpectPurchase(itemID, qty, total, plans)
         copy = {}
         for planID, need in pairs(plans) do copy[planID] = need end
     end
-    list[#list + 1] = { itemID = itemID, qty = qty, left = qty, quote = tonumber(total), plans = copy, t = Now() }
+    list[#list + 1] = { itemID = itemID, qty = qty, left = qty, quote = tonumber(total), plans = copy, t = Now(),
+        unconfirmed = unconfirmed }
+end
+
+-- The expected purchase a mail belongs to: the oldest of the item that was for as many
+-- as the invoice says, else the oldest confirmed one, else the oldest.
+local function PendingBuyFor(itemID, invoiceCount)
+    local confirmed, oldest
+    for _, buy in ipairs(PendingBuys()) do
+        if buy.itemID == itemID then
+            if buy.qty == invoiceCount then return buy end
+            oldest = oldest or buy
+            if not buy.unconfirmed then confirmed = confirmed or buy end
+        end
+    end
+    return confirmed or oldest
+end
+
+-- The Auction House names the purchase that its next "succeeded" is about. When that is
+-- not the one waiting now but one given up as unconfirmed, it confirms that one. The
+-- scanned listings stay: a scan made since then may already lack the bought units.
+function Capture.OnPurchaseNamed(itemName, quantity)
+    local function IsNamed(itemID, bought)
+        return itemID and bought == quantity and C_Item.GetItemNameByID(itemID) == itemName
+    end
+    state.answerIsLate = false
+    if IsNamed(GAM.QuickBuy.GetPurchaseInProgress()) then return end
+    if state.buying and IsNamed(state.buying.itemID, state.buying.qty) then return end
+    for _, buy in ipairs(PendingBuys()) do
+        if buy.unconfirmed and IsNamed(buy.itemID, buy.qty) then
+            state.answerIsLate = true
+            buy.unconfirmed = nil
+            GAM.QuickBuy.DropConfirmationWarning(buy.itemID)
+            GAM.CraftPlan.ConfirmPurchase(buy.itemID, buy.qty)
+            return
+        end
+    end
+end
+
+-- Whether the current "succeeded" is about an earlier purchase, not the one waiting now.
+function Capture.IsAnswerLate()
+    return state.answerIsLate
+end
+
+-- The player cleared them: a later purchase of the item must not count for their plans.
+function Capture.ForgetUnconfirmed(itemID)
+    local list = PendingBuys()
+    for index = #list, 1, -1 do
+        if list[index].itemID == itemID and list[index].unconfirmed then table.remove(list, index) end
+    end
+end
+
+-- A refused collect: the purchase is expected again, for the same plans. One used
+-- up completely may have left the list; it goes back in front.
+local function RestorePendingBuy(buy, qty, shares)
+    buy.left = buy.left + qty
+    for planID, share in pairs(shares or {}) do
+        buy.plans[planID] = buy.plans[planID] + share
+    end
+    local list = PendingBuys()
+    for _, pending in ipairs(list) do if pending == buy then return end end
+    table.insert(list, 1, buy)
 end
 
 local function OnBuyMerchant(index, quantity)
@@ -336,6 +404,106 @@ local function OnBuyMerchant(index, quantity)
     if not (offer and offer.unitPrice > 0) then return end
     local units = tonumber(quantity) or offer.bundle
     Remember(History().RecordPurchase(itemID, units, math.floor(offer.unitPrice * units + 0.5), "vendor", needs))
+end
+
+-- ===== Crafts sold to a vendor =====
+
+-- Units in hand that this character made to sell. More than that was looted
+-- or traded, and has no crafting cost.
+local function UnsoldCrafts(itemID)
+    local units = 0
+    for _, event in ipairs(History().Events({ itemID = itemID })) do
+        if event.kind == "craft" and event.source ~= "intermediate" then units = units + event.qty
+        elseif event.kind == "sold" or event.kind == "vendored" then units = units - event.qty end
+    end
+    local stock = GAM.Stock
+    return math.max(0, units - stock.Listed(itemID) - stock.InMail(itemID) - stock.SoldInMail(itemID))
+end
+
+-- The vendor answers later: until then a sale waits here by its stack's GUID,
+-- which is the same wherever the stack is moved. split: only so many of it.
+local function OnSell(bag, slot, split)
+    local info = C_Container.GetContainerItemInfo(bag, slot)
+    if not (info and History() and GAM.ForeverVendorSell[info.itemID] and GAM.VendorPrices.IsMerchantOpen()) then return end
+    local guid = C_Item.GetItemGUID(ItemLocation:CreateFromBagAndSlot(bag, slot))
+    -- A second click while part of the stack is being sold does nothing in the game.
+    local waiting = state.selling[guid]
+    state.selling[guid] = { bag = bag, slot = slot, itemID = info.itemID, stack = info.stackCount,
+        split = split or (waiting and waiting.split), at = Clock() }
+end
+
+-- Dragging: the bag slot the cursor holds an item from.
+local function OnPickup(bag, slot, split)
+    state.carried = CursorHasItem() and { bag = bag, slot = slot, split = split } or nil
+end
+local function OnSellCarried()
+    local carried = state.carried
+    state.carried = nil
+    if carried then OnSell(carried.bag, carried.slot, carried.split) end
+end
+
+-- A stack bought back is a new one, so it is known by the item count instead.
+local function OnBuyback(index)
+    local itemID = C_MerchantFrame.GetBuybackItemID(index)
+    local _, _, _, qty = GetBuybackItemInfo(index)
+    if not (itemID and qty and History()) then return end
+    Capture.OnBagsChanged()   -- sales already answered must not change the count below
+    table.insert(state.buyingBack, { itemID = itemID, qty = qty, owned = C_Item.GetItemCount(itemID), at = Clock() })
+end
+
+-- The units of one finished sale or buyback must not hide or confirm a waiting buyback.
+local function MoveOwned(itemID, units)
+    for _, bought in ipairs(state.buyingBack) do
+        if bought.itemID == itemID then bought.owned = bought.owned + units end
+    end
+end
+
+local function RecordVendored(itemID, units)
+    local crafted = math.min(units, UnsoldCrafts(itemID))
+    state.lootVendored[itemID] = (state.lootVendored[itemID] or 0) + units - crafted
+    History().Record("vendored", { itemID = itemID, qty = crafted, copper = GAM.ForeverVendorSell[itemID] * crafted })
+end
+
+-- Bought back: first the units that were not counted as crafts, then the
+-- newest recorded sales.
+local function TakeBack(itemID, units)
+    local loot = math.min(units, state.lootVendored[itemID] or 0)
+    state.lootVendored[itemID] = (state.lootVendored[itemID] or 0) - loot
+    units = units - loot
+    local events = History().Events({ kind = "vendored", itemID = itemID })
+    for index = #events, 1, -1 do
+        local event = events[index]
+        local taken = math.min(units, event.qty)
+        if taken <= 0 then return end
+        units = units - taken
+        History().Unrecord(event, { qty = taken, copper = event.copper * taken / event.qty })
+    end
+end
+
+function Capture.OnBagsChanged()
+    local now = Clock()
+    for guid, sale in pairs(state.selling) do
+        local units
+        if not C_Item.IsItemGUIDInInventory(guid) then units = sale.stack
+        elseif sale.split then
+            local info = C_Container.GetContainerItemInfo(sale.bag, sale.slot)
+            local sameStack = info and C_Item.GetItemGUID(ItemLocation:CreateFromBagAndSlot(sale.bag, sale.slot)) == guid
+            if sameStack and info.stackCount <= sale.stack - sale.split then units = sale.split end
+        end
+        if units then
+            state.selling[guid] = nil
+            MoveOwned(sale.itemID, -units)
+            RecordVendored(sale.itemID, units)
+        elseif now - sale.at > CONFIRM_SECONDS then state.selling[guid] = nil end
+    end
+    for index = #state.buyingBack, 1, -1 do
+        local bought = state.buyingBack[index]
+        if C_Item.GetItemCount(bought.itemID) >= bought.owned + bought.qty then
+            table.remove(state.buyingBack, index)
+            MoveOwned(bought.itemID, bought.qty)
+            TakeBack(bought.itemID, bought.qty)
+        elseif now - bought.at > CONFIRM_SECONDS then table.remove(state.buyingBack, index) end
+    end
 end
 
 -- ===== Collected mail =====
@@ -366,21 +534,62 @@ local function ReadMail(index)
     return mail
 end
 
-local function FirstCollect(key)
-    local now = Clock()
-    for old, at in pairs(state.collected) do
-        if now - at > REPEAT_SECONDS then state.collected[old] = nil end
-    end
-    if state.collected[key] then return false end
-    state.collected[key] = now
-    return true
+-- What a mail holds (an item, or its gold without one). Equal mails share a key.
+local function PartKey(mail, item)
+    local part = item and (item.itemID .. "x" .. tostring(item.qty)) or ("gold " .. tostring(mail.money))
+    return table.concat({ tostring(mail.subject), tostring(mail.bid), part }, "|")
 end
 
--- Guards against a second click before the server answers. It is cleared on
--- every inbox update, so identical mails collected one after another still
--- count separately.
-local function CollectKey(index, mail, part)
-    return table.concat({ index, tostring(mail.subject), string.format("%.4f", mail.daysLeft or 0), tostring(part) }, "|")
+-- One mail can be asked for again before the server hands it over, with inbox
+-- updates in between (opening all mail does this), so a collect counts once
+-- until the inbox shows the mail is empty. Of equal mails, no more are counted
+-- than the inbox holds. attach: the item's place in the mail; nil for its gold.
+-- Returns a function that takes the collect back, or nil for a repeat, which is
+-- noted: the game refuses it separately.
+local function StartCollect(kind, index, attach, key)
+    -- Another addon can take a mail before we have read the inbox it is in.
+    if GetInboxNumItems() ~= state.inboxCount or not state.held[key] then GAM.PostingMail.Scan() end
+    local collect = state.collected[key]
+    if not collect then
+        collect = { waiting = 0, places = {} }
+        state.collected[key] = collect
+    end
+    local place = index .. ":" .. (attach or "gold")
+    if collect.places[place] or collect.waiting >= math.max(1, state.held[key] or 0) then
+        state.recorded[#state.recorded + 1] = { kind = kind, at = Clock() }
+        return nil
+    end
+    collect.waiting = collect.waiting + 1
+    collect.places[place] = true
+    return function()
+        collect.waiting = collect.waiting - 1
+        collect.places[place] = nil
+    end
+end
+
+-- After every inbox read (PostingMail). inbox: its Auction House mails by index.
+function Capture.OnInboxRead(inbox, inboxCount)
+    -- held: how many of each part there are; newest: the most days any of them has
+    -- left; arrived: those that came since the last read. A mail never gains days.
+    local held, newest, arrived = {}, {}, {}
+    local function Count(key, daysLeft)
+        daysLeft = tonumber(daysLeft) or 0
+        held[key] = (held[key] or 0) + 1
+        newest[key] = math.max(newest[key] or 0, daysLeft)
+        if daysLeft > (state.newest[key] or 0) + NEW_MAIL_SECONDS / 86400 then arrived[key] = (arrived[key] or 0) + 1 end
+    end
+    for _, mail in pairs(inbox) do
+        if mail.invoiceType == "seller" and mail.money > 0 then Count(PartKey(mail), mail.daysLeft) end
+        for _, item in pairs(mail.items or {}) do Count(PartKey(mail, item), mail.daysLeft) end
+    end
+    local moved = inboxCount ~= state.inboxCount or next(arrived) ~= nil
+    for key, collect in pairs(state.collected) do
+        local remaining = (held[key] or 0) - (arrived[key] or 0)
+        collect.waiting = collect.waiting - math.max(0, (state.held[key] or 0) - remaining)
+        if moved then collect.places = {} end
+        if collect.waiting <= 0 or not held[key] then state.collected[key] = nil end
+    end
+    state.held, state.newest, state.inboxCount = held, newest, inboxCount
 end
 
 -- When the mail arrived; the Auction House sends it at the sale or expiry.
@@ -406,7 +615,8 @@ end
 local function CollectSale(index)
     local mail = ReadMail(index)
     if mail.invoiceType ~= "seller" or (mail.money or 0) <= 0 or (mail.count or 0) <= 0 then return end
-    if not FirstCollect(CollectKey(index, mail, "money")) then return end
+    local undoCollect = StartCollect("sold", index, nil, PartKey(mail))
+    if not undoCollect then return end
     local names = GAM.PostingMail
     local candidates = names.TrackedByName()[names.CleanName(mail.itemName)]
     local itemID = candidates and names.MatchSoldItem(candidates, mail.count, mail.bid)
@@ -414,8 +624,9 @@ local function CollectSale(index)
     if not itemID then return end
     local net, arrival = math.max(0, (mail.bid or 0) - (mail.consignment or 0)), Arrival(mail.daysLeft)
     if AlreadyRecorded("sold", itemID, mail.count, net, arrival) then return end
-    Remember(History().Record("sold", { itemID = itemID, qty = mail.count, copper = net,
-        source = "mail", t = arrival }))
+    local event, added = History().Record("sold", { itemID = itemID, qty = mail.count, copper = net,
+        source = "mail", t = arrival })
+    Remember(event, added, undoCollect)
 end
 
 local function CollectReturned(index, attach)
@@ -424,12 +635,14 @@ local function CollectReturned(index, attach)
     if not (mail.subject and names.ExpiredName(mail.subject)) then return end
     local item = mail.items[attach]
     if not (item and (item.qty or 0) > 0 and Capture.IsOutput(item.itemID)) then return end
-    if not FirstCollect(CollectKey(index, mail, attach)) then return end
+    local undoCollect = StartCollect("expired", index, attach, PartKey(mail, item))
+    if not undoCollect then return end
     local arrival = Arrival(mail.daysLeft)
     if AlreadyRecorded("expired", item.itemID, item.qty, nil, arrival) then return end
     local posts = History().Events({ kind = "post", itemID = item.itemID })
-    Remember(History().Record("expired", { itemID = item.itemID, qty = item.qty, source = "mail", t = arrival,
-        copper = math.floor(names.DepositPerUnit(posts) * item.qty) }))
+    local event, added = History().Record("expired", { itemID = item.itemID, qty = item.qty, source = "mail", t = arrival,
+        copper = math.floor(names.DepositPerUnit(posts, arrival) * item.qty) })
+    Remember(event, added, undoCollect)
 end
 
 -- An "Auction won" mail: the purchase, at the invoice price, for the plans
@@ -439,25 +652,26 @@ local function CollectBought(index, attach)
     if mail.invoiceType ~= "buyer" then return end
     local item = mail.items[attach]
     if not (item and (item.qty or 0) > 0) then return end
-    if not FirstCollect(CollectKey(index, mail, "buy" .. attach)) then return end
+    local undoCollect = StartCollect("buy", index, attach, PartKey(mail, item))
+    if not undoCollect then return end
     local count = math.max(item.qty, tonumber(mail.count) or item.qty)
     local copper = math.floor((tonumber(mail.bid) or 0) * item.qty / count + 0.5)
-    -- Match the oldest expected purchase of this item.
-    local plans, matched
-    for _, buy in ipairs(PendingBuys()) do
-        if buy.itemID == item.itemID and buy.left > 0 then
-            matched = buy
-            if buy.plans then
-                plans = History().Allocate(math.min(item.qty, buy.left), buy.plans)
-                for planID, share in pairs(plans or {}) do
-                    buy.plans[planID] = math.max(0, (buy.plans[planID] or 0) - share)
-                end
+    local plans
+    local restore = undoCollect
+    local matched = PendingBuyFor(item.itemID, count)
+    if matched then
+        if matched.plans then
+            plans = History().Allocate(math.min(item.qty, matched.left), matched.plans)
+            for planID, share in pairs(plans or {}) do
+                matched.plans[planID] = math.max(0, (matched.plans[planID] or 0) - share)
             end
-            buy.left = buy.left - item.qty
-            break
         end
-    end
-    if not matched then
+        matched.left = matched.left - item.qty
+        restore = function()
+            undoCollect()
+            RestorePendingBuy(matched, item.qty, plans)
+        end
+    else
         local material, needs = Capture.MaterialNeeds(item.itemID)
         if not material then return end
         plans = History().Allocate(item.qty, needs)
@@ -466,7 +680,7 @@ local function CollectBought(index, attach)
         matched and "matched" or "no record")
     local event, added = History().Record("buy", { itemID = item.itemID, qty = item.qty, copper = copper,
         source = "auction", plans = plans })
-    Remember(event, added)
+    Remember(event, added, restore)
 end
 
 -- Hooks run inside the hooked call, so an error here would surface in
@@ -491,6 +705,9 @@ end
 -- Collects and vendor buys the game refused: error message -> the kinds of
 -- record it can refuse. Only the latest such record is undone; mail collected
 -- just before it (auto-open collects quickly) went through.
+-- ERR_MAIL_DATABASE_ERROR is not one: the game also answers it for a mail that
+-- was already taken, and undoing then loses a real sale. If it does refuse a
+-- mail, the mail stays in the inbox and is not counted again when it is taken.
 local FAILURE_KINDS = {}
 local function Fails(name, kinds)
     if type(_G[name]) == "string" then FAILURE_KINDS[_G[name]] = kinds end
@@ -500,7 +717,6 @@ Fails("ERR_BAG_FULL", { expired = true, buy = true })
 Fails("ERR_ITEM_MAX_COUNT", { expired = true, buy = true })
 Fails("ERR_NOT_ENOUGH_MONEY", { buy = true })
 Fails("ERR_TOO_MUCH_GOLD", { sold = true })
-Fails("ERR_MAIL_DATABASE_ERROR", { sold = true, expired = true })
 Capture.FAILURE_KINDS = FAILURE_KINDS
 
 function Capture.OnError(message)
@@ -512,11 +728,13 @@ function Capture.OnError(message)
     local kinds = FAILURE_KINDS[message]
     if not kinds then return end
     for index = #recent, 1, -1 do
-        local event = recent[index].event
-        if kinds[event.kind] then
-            History().Unrecord(event, recent[index].added)
+        local entry = recent[index]
+        if kinds[entry.kind] then
             table.remove(recent, index)
-            Debug("History: %s of %s undone after '%s'", event.kind, tostring(event.itemID), tostring(message))
+            if not entry.event then return end   -- a repeat: nothing was recorded for it
+            History().Unrecord(entry.event, entry.added)
+            if entry.restore then entry.restore() end
+            Debug("History: %s of %s undone after '%s'", entry.kind, tostring(entry.event.itemID), tostring(message))
             return
         end
     end
@@ -534,7 +752,11 @@ function Capture.OnEvent(event, ...)
     elseif event == "COMMODITY_PURCHASE_SUCCEEDED" then Capture.OnPurchaseResult(true)
     elseif event == "COMMODITY_PURCHASE_FAILED" then Capture.OnPurchaseResult(false)
     elseif event == "UI_ERROR_MESSAGE" then Capture.OnError(select(2, ...))
-    elseif event == "MAIL_INBOX_UPDATE" then state.collected = {}
+    elseif event == "BAG_UPDATE_DELAYED" then Capture.OnBagsChanged()
+    elseif event == "UNIT_SPELLCAST_START" then
+        -- Clicking an item can also aim Disenchant at it, which uses it up.
+        -- The spell is only looked at when it matters: in combat it can be secret.
+        if next(state.selling) and select(3, ...) == DISENCHANT_SPELL then state.selling = {} end
     elseif event == "AUCTION_HOUSE_CLOSED" then
         state.quote, state.buying = nil, nil
     end
@@ -560,15 +782,22 @@ function Capture.Init()
     Hook(api, "StartCommoditiesPurchase", OnStartPurchase)
     Hook(api, "ConfirmCommoditiesPurchase", OnConfirmPurchase)
     Hook(nil, "BuyMerchantItem", OnBuyMerchant)
+    Hook(C_Container, "UseContainerItem", OnSell)
+    Hook(C_Container, "PickupContainerItem", OnPickup)
+    Hook(C_Container, "SplitContainerItem", OnPickup)
+    Hook(nil, "PickupMerchantItem", OnSellCarried)
+    Hook(nil, "SellCursorItem", OnSellCarried)
+    Hook(nil, "BuybackItem", OnBuyback)
     Hook(nil, "TakeInboxMoney", CollectSale)
     Hook(nil, "TakeInboxItem", OnTakeItem)
     Hook(nil, "AutoLootMailItem", OnAutoLoot)
     local frame = CreateFrame("Frame")
     for _, event in ipairs({ "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_HOUSE_POST_WARNING", "AUCTION_HOUSE_POST_ERROR",
             "AUCTION_CANCELED", "COMMODITY_PRICE_UPDATED", "COMMODITY_PURCHASE_SUCCEEDED",
-            "COMMODITY_PURCHASE_FAILED", "UI_ERROR_MESSAGE", "MAIL_INBOX_UPDATE", "AUCTION_HOUSE_CLOSED" }) do
+            "COMMODITY_PURCHASE_FAILED", "UI_ERROR_MESSAGE", "BAG_UPDATE_DELAYED", "AUCTION_HOUSE_CLOSED" }) do
         pcall(frame.RegisterEvent, frame, event)
     end
+    frame:RegisterUnitEvent("UNIT_SPELLCAST_START", "player")
     frame:SetScript("OnEvent", function(_, event, ...) Try(Capture.OnEvent, event, ...) end)
     Capture.frame = frame
 end

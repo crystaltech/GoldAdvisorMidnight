@@ -82,19 +82,28 @@ end
 -- player to fetch something first.
 local function SourceText(step)
     local src = step.itemSource or {}
-    local where = src.z and (", " .. src.z) or ""
+    local npc, zone = Leveling.SourcePlace(src)
+    local where = zone and (", " .. zone) or ""
     local vendor = step.vendorRecipe
-    local needsAction = step.needsItem ~= nil or (vendor ~= nil and not vendor.seen)
-    local text = step.source == "quest" and L("LVL_SOURCE_QUEST", "recipe %s: quest reward (%s)",
+    local needsAction = step.needsItem ~= nil or step.source == "npc" or (vendor ~= nil and not vendor.seen)
+    local text = step.source == "npc" and L("LVL_SOURCE_NPC", "taught only by %s, %s", step.teacher.n, step.teacher.z)
+        or step.source == "currency" and L("LVL_SOURCE_CURRENCY",
+            "%s, sold for a currency such as Merchant's Favor, not gold", Leveling.Name(step.needsItem))
+        or step.source == "reputation" and L("LVL_SOURCE_REPUTATION",
+            "%s from %s%s, needs reputation", Leveling.Name(step.needsItem),
+            npc or L("LVL_A_VENDOR", "a vendor"), where)
+        or step.source == "quest" and L("LVL_SOURCE_QUEST", "%s, quest reward (%s)",
             Leveling.Name(step.needsItem), src.q or "?")
-        or step.source == "drop" and L("LVL_SOURCE_DROP", "recipe %s drops from %s%s%s; or buy it on the AH",
-            Leveling.Name(step.needsItem), src.n or L("LVL_SOURCE_DROP_ANY", "monsters"), where,
-            src.c and string.format(" (%.1f%%)", src.c) or "")
-        or step.needsItem and L("LVL_SOURCE_ITEM", "needs recipe: %s", Leveling.Name(step.needsItem))
-        or vendor and vendor.seen and L("LVL_SOURCE_VENDOR_BUY", "buy recipe %s from a vendor: %s%s",
+        or step.source == "drop" and L("LVL_SOURCE_DROP", "%s drops from %s%s%s%s",
+            Leveling.Name(step.needsItem), npc or L("LVL_SOURCE_DROP_ANY", "monsters"), where,
+            src.c and string.format(" (%.1f%%)", src.c) or "",
+            src.b and L("LVL_SOURCE_DROP_BINDS", "; it binds, so it is not on the AH")
+                or L("LVL_SOURCE_DROP_AH", "; or buy it on the AH"))
+        or step.needsItem and L("LVL_SOURCE_ITEM", "needs %s", Leveling.Name(step.needsItem))
+        or vendor and vendor.seen and L("LVL_SOURCE_VENDOR_BUY", "buy %s from a vendor: %s%s",
             Leveling.Name(vendor.itemID), Money(vendor.price),
             vendor.limited and L("LVL_LIMITED", " (limited stock)") or "")
-        or vendor and L("LVL_SOURCE_VENDOR_LISTED", "buy recipe %s from %s%s: %s (stock may be limited)",
+        or vendor and L("LVL_SOURCE_VENDOR_LISTED", "buy %s from %s%s: %s (stock may be limited)",
             Leveling.Name(vendor.itemID), vendor.npc or L("LVL_A_VENDOR", "a vendor"),
             vendor.zone and (", " .. vendor.zone) or "", vendor.price and Money(vendor.price) or "?")
         or step.source == "vendor" and L("LVL_SOURCE_VENDOR", "vendor recipe")
@@ -115,6 +124,15 @@ local function ShowCraftTooltip(row)
     if step.costPerCraft then
         GameTooltip:AddLine(L("LVL_TIP_PER_CRAFT", "Materials per craft: %s", Money(step.costPerCraft)), 0.82, 0.82, 0.82)
     end
+    if step.sellEach > 0 then
+        GameTooltip:AddLine(L("LVL_TIP_VENDOR_PAYS", "A vendor pays %s for each one made", Money(step.sellEach)), 0.82, 0.82, 0.82)
+    end
+    local entry = GAM:GetRealmCache()[step.recipe.outputItem]
+    local net = GAM.Market.NetSale(step.recipe.outputItem)
+    if net and net > step.sellEach then
+        GameTooltip:AddLine(L("LVL_TIP_AH_PAYS", "Auction House: %s each after the cut, %s listed. Not in the total: it may not hold for many.",
+            Money(net), entry.curve and entry.curve.listed or "?"), 0.82, 0.82, 0.82, true)
+    end
     for _, own in ipairs(step.selfMade or {}) do
         GameTooltip:AddLine(L("LVL_TIP_SELF_MADE", "Uses %d %s you made in earlier steps", own.quantity,
             Leveling.Name(own.itemID)), 0.82, 0.82, 0.82, true)
@@ -122,8 +140,13 @@ local function ShowCraftTooltip(row)
     local source, needsAction = SourceText(step)
     local sourceColor = needsAction and WARN or { 1, 0.82, 0 }
     GameTooltip:AddLine(source, sourceColor[1], sourceColor[2], sourceColor[3], true)
+    if step.recipe.specialty then
+        GameTooltip:AddLine(L("LVL_TIP_SPECIALTY", "Specialty: %s", Leveling.SpecialtyName(step.recipe.specialty)), 0.82, 0.82, 0.82)
+    end
     if step.station then
         GameTooltip:AddLine(L("WF_STATION_LINE", "Needs: %s", step.station), 0.82, 0.82, 0.82)
+        local help = GAM.Camp.StationHelp(step.station)
+        if help then GameTooltip:AddLine(help, 0.82, 0.82, 0.82, true) end
     end
     if step.missing and #step.missing > 0 then
         local names = {}
@@ -132,6 +155,26 @@ local function ShowCraftTooltip(row)
             WARN[1], WARN[2], WARN[3], true)
     end
     GameTooltip:Show()
+end
+
+-- Where to farm a cloth or leather, or catch a fish, for this character.
+local function AddFarmSpotLines(itemID)
+    local farm = Leveling.FarmSpots(itemID)
+    if not farm or (#farm.spots == 0 and not farm.cloth) then return end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine(farm.fishing and L("LVL_TIP_FISH_SPOTS", "Where to catch it") or L("LVL_TIP_SPOTS", "Where to farm it"), 1, 0.82, 0)
+    if farm.cloth then
+        GameTooltip:AddLine(L("LVL_TIP_CLOTH_LEVELS", "Humanoids of level %d-%d: about %d%% drop it",
+            farm.cloth[1], farm.cloth[2], farm.cloth[3]), 0.82, 0.82, 0.82, true)
+    end
+    for _, spot in ipairs(farm.spots) do
+        local color = spot.tooHigh and WARN or { 0.82, 0.82, 0.82 }
+        local range = farm.fishing and L("LVL_TIP_FISH_RANGE", "Fishing %d-%d", spot.min, spot.max)
+            or string.format("%d-%d", spot.min, spot.max)
+        GameTooltip:AddLine(string.format("%s%s (%s)%s%s", spot.zone, spot.place and (", " .. spot.place) or "",
+            range, spot.creatures and (": " .. spot.creatures) or "",
+            spot.tooHigh and L("LVL_TIP_SPOT_HIGH", " - too high for you now") or ""), color[1], color[2], color[3], true)
+    end
 end
 
 local function ShowMaterialTooltip(row)
@@ -147,6 +190,7 @@ local function ShowMaterialTooltip(row)
         GameTooltip:AddLine(L("LVL_TIP_GATHER_LATER", "You can gather it yourself at %s %d", mat.gatherAt.profession,
             mat.gatherAt.skill or 0), WARN[1], WARN[2], WARN[3], true)
     end
+    AddFarmSpotLines(mat.itemID)
     GameTooltip:Show()
 end
 
@@ -168,11 +212,26 @@ local function ShowFarmTooltip(row)
             "Skinning a creature needs 5 x its level (from level 20; less below)."), 0.82, 0.82, 0.82, true)
     end
     GameTooltip:AddLine(L("LVL_TIP_ZONES", "Main zones: %s", table.concat(item.zones, ", ")), 0.82, 0.82, 0.82, true)
+    AddFarmSpotLines(item.itemID)
+    GameTooltip:Show()
+end
+
+local function ShowMakeTooltip(row)
+    local part = row.make
+    GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+    GameTooltip:SetItemByID(part.itemID)
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine(part.buyPrice
+        and L("LVL_TIP_MAKE", "Making one costs %s; buying one costs %s", Money(part.unitCost), Money(part.buyPrice))
+        or L("LVL_TIP_MAKE_ONLY", "Making one costs %s; it has no price to buy", Money(part.unitCost)), 1, 0.82, 0, true)
+    GameTooltip:AddLine(part.source == "trainer" and L("LVL_TIP_MAKE_TRAINER", "Recipe from a trainer")
+        or L("LVL_TIP_MAKE_KNOWN", "You know the recipe"), 0.82, 0.82, 0.82)
     GameTooltip:Show()
 end
 
 local function RowOnEnter(row)
-    if row.step then ShowCraftTooltip(row)
+    if row.make then ShowMakeTooltip(row)
+    elseif row.step then ShowCraftTooltip(row)
     elseif row.material then ShowMaterialTooltip(row)
     elseif row.farm then ShowFarmTooltip(row) end
 end
@@ -210,11 +269,11 @@ local function SetCell(fs, text, color)
     fs:Show()
 end
 
--- spec.kind: "text" (one sentence), "section" (a heading band, optional
+-- spec.kind: "text" (one sentence; spec.make: a part to make), "section" (a heading band, optional
 -- column labels), "craft" (a plan step), "material" (a shopping line) or
 -- "farm" (a material to gather).
 local function DrawRow(row, spec, stripe, colors)
-    row.step, row.material, row.farm = nil, nil, nil
+    row.step, row.material, row.farm, row.make = nil, nil, nil, spec.make
     for _, fs in pairs(row.cells) do fs:Hide() end
     row.fullFS:Hide()
     local bg = spec.kind == "section" and colors.section or (stripe % 2 == 0 and colors.rowEven or colors.rowOdd)
@@ -266,6 +325,11 @@ local function DrawRow(row, spec, stripe, colors)
     row:Show()
 end
 
+local function HasFarmSpots(materials)
+    for _, mat in ipairs(materials) do if Leveling.FarmSpots(mat.itemID) then return true end end
+    return false
+end
+
 -- The "Farm yourself" block: what to gather, then what to smelt from it.
 local function AddFarmRows(farm, colors, Add)
     Add({ kind = "section", text = L("LVL_FARM", "Farm yourself"),
@@ -280,31 +344,94 @@ local function AddFarmRows(farm, colors, Add)
         text = L("LVL_FARM_CREDIT", "Gathering skills and zones: Icy Veins WoW Forever guides.") })
 end
 
+-- How to get the next rank: the only trainer by name, any of several, a book or a quest.
+local function TrainText(step)
+    local needs = L("LVL_NEEDS_SKILL", "skill %d+", step.skill)
+        .. (step.level > 0 and L("LVL_NEEDS_LEVEL", ", level %d+", step.level) or "")
+    local how = step.how
+    if how and how.item then
+        return L("LVL_RANK_BOOK", "%s: read %s, sold by %s (%s)", step.rank, how.itemName, how.from or "?", needs)
+    elseif how then
+        return L("LVL_RANK_QUEST", "%s: quest %s, %s (%s)", step.rank, how.quest, how.from or "?", needs)
+    end
+    local only, count = nil, 0
+    for _, trainer in ipairs(Leveling.Trainers(selected, 0)) do
+        if trainer.rank == step.rank then only, count = trainer, count + 1 end
+    end
+    -- Each rank adds 75 to the cap, so it is needed before the old cap.
+    if count == 1 then
+        return L("LVL_TRAIN_WITH", "Train %s with %s, %s (%s) before %d", step.rank, only.name, only.location, needs, step.cap - 75)
+    end
+    return L("LVL_TRAIN", "Train %s at a %s trainer (%s) before %d", step.rank, selected, needs, step.cap - 75)
+end
+
+local function MapPin(place)
+    return place.map and place.x and string.format("   /mappin %d %.1f %.1f", place.map, place.x, place.y or 0) or ""
+end
+
+-- Trainers from the guides, then any others you have visited. A visit also gives a
+-- listed trainer its map pin.
+local function AddTrainerRows(colors, Add)
+    local visited, listed = {}, {}
+    for _, t in ipairs(GAM.WorldCapture.Trainers(selected)) do visited[t.name or ""] = t end
+    local _, trainedCap = Leveling.LiveSkill(selected)
+    local trainers = Leveling.Trainers(selected, trainedCap or 0)
+    if #trainers > 0 then
+        Add({ kind = "section", text = L("LVL_TRAINERS", "Trainers (from guides)") })
+        for _, t in ipairs(trainers) do
+            listed[t.name] = true
+            Add({ kind = "text", color = colors.body, text = string.format("%s: %s, %s", t.rank, t.name, t.location)
+                .. MapPin(visited[t.name] or t) })
+        end
+        Add({ kind = "text", color = colors.muted,
+            text = L("LVL_TRAINERS_CREDIT", "Trainers: WoW-Professions.com and Icy Veins. Recipe skills: WoW-Professions.com. Visiting a trainer adds its map pin.") })
+    end
+    local others = {}
+    for _, t in ipairs(GAM.WorldCapture.Trainers(selected)) do
+        if not listed[t.name or ""] then others[#others + 1] = t end
+    end
+    if #others == 0 then return end
+    Add({ kind = "section", text = L("LVL_TRAINERS_SEEN", "Trainers you have visited") })
+    for _, t in ipairs(others) do
+        Add({ kind = "text", color = colors.body,
+            text = string.format("%s (%s), %s%s", tostring(t.name), tostring(t.faction),
+                t.subZone and t.subZone ~= "" and (t.subZone .. ", ") or "", tostring(t.zone)) .. MapPin(t) })
+    end
+end
+
 -- Everything the list shows for a plan, top to bottom.
-local function BuildRows(plan, colors)
+local function BuildRows(plan, cheaper, colors)
     local out = {}
     local function Add(spec) out[#out + 1] = spec end
     for _, warning in ipairs(plan.warnings) do Add({ kind = "text", text = warning, color = WARN }) end
+    if cheaper then
+        Add({ kind = "text", color = colors.accent, text = L("LVL_CHEAPER", "Much cheaper with \"%s\" ticked: about %s%s",
+            L("LVL_USE_ITEMS", "Also use recipes from drops and quests"), Money(cheaper.expectedCost),
+            cheaper.recipesToFind > 0 and L("LVL_CHEAPER_FIND", ", recipes to find: %d", cheaper.recipesToFind) or "") })
+    end
     local usedSources = false
     for _, step in ipairs(plan.steps) do
         if step.kind == "train" then
-            -- Each rank adds 75 to the cap, so it is needed before the old cap.
-            Add({ kind = "text", color = step.levelOK and colors.accent or WARN,
-                text = L("LVL_TRAIN", "Train %s at a %s trainer (skill %d+, level %d+) before %d",
-                    step.rank, selected, step.skill, step.level, step.cap - 75) })
+            Add({ kind = "text", color = step.levelOK and colors.accent or WARN, text = TrainText(step) })
         else
             local vendor = step.vendorRecipe
             if step.itemSource and (step.needsItem or (vendor and not vendor.seen)) then usedSources = true end
+            for _, part in ipairs(step.make) do
+                Add({ kind = "text", color = colors.muted, make = part, text = L("LVL_MAKE",
+                    "First make %d %s for the next step%s", part.quantity, Leveling.Name(part.itemID),
+                    part.station and (" [" .. part.station .. "]") or "") })
+            end
             Add({ kind = "craft", step = step })
         end
     end
     for _, gap in ipairs(plan.gaps) do
         Add({ kind = "text", color = BAD,
-            text = L("LVL_GAP", "No recipe gives skill-ups from %d. Learn a recipe item, then refresh.", gap.from) })
+            text = L("LVL_GAP", "No recipe gives skill-ups from %d. Learn a recipe item, then refresh.", gap.from)
+                .. (gap.specialties and " " .. L("LVL_GAP_SPECIALTY", "Recipes for %s would.", gap.specialties) or "") })
     end
     if usedSources then
         Add({ kind = "text", color = colors.muted,
-            text = L("LVL_SOURCES_CREDIT", "Recipe sources: Wowhead. Visit the vendor to confirm price and stock.") })
+            text = L("LVL_SOURCES_CREDIT", "Recipe sources: Wowhead and WoW-Professions.com. Visit the vendor to confirm price and stock.") })
     end
     -- With a gathering profession, farmed materials leave the buy list.
     if plan.farm then AddFarmRows(plan.farm, colors, Add) end
@@ -315,24 +442,11 @@ local function BuildRows(plan, colors)
                 source = L("LVL_COL_EACH", "Each") } })
         for _, mat in ipairs(toBuy) do Add({ kind = "material", material = mat }) end
     end
-    local visited = GAM.WorldCapture and GAM.WorldCapture.Trainers(selected) or {}
-    if #visited > 0 then
-        Add({ kind = "section", text = L("LVL_TRAINERS_SEEN", "Trainers you have visited") })
-        for _, t in ipairs(visited) do
-            Add({ kind = "text", color = colors.body,
-                text = string.format("%s (%s), %s%s", tostring(t.name), tostring(t.faction),
-                    t.subZone and t.subZone ~= "" and (t.subZone .. ", ") or "", tostring(t.zone))
-                    .. (t.map and t.x and string.format("   /mappin %d %.1f %.1f", t.map, t.x, t.y or 0) or "") })
-        end
+    if HasFarmSpots(toBuy) or (plan.farm and HasFarmSpots(plan.farm.gather)) then
+        Add({ kind = "text", color = colors.muted,
+            text = L("LVL_SPOTS_CREDIT", "Hover cloth, leather or raw fish to see where to get it. Farming spots: WoW-Professions.com.") })
     end
-    local trainers = Leveling.Trainers(selected)
-    if #trainers > 0 then
-        Add({ kind = "section", text = L("LVL_TRAINERS", "Apprentice trainers (Alliance, from Icy Veins)") })
-        for _, t in ipairs(trainers) do
-            Add({ kind = "text", color = colors.body,
-                text = string.format("%s, %s   /mappin %d %.1f %.1f", t.name, t.location, t.map, t.x, t.y or 0) })
-        end
-    end
+    AddTrainerRows(colors, Add)
     return out
 end
 
@@ -398,6 +512,7 @@ local function Refresh()
     if window.profMenu:IsShown() then RefreshMenu() end
     local plan = Leveling.PlanForPlayer(selected, PlanExtra())
     window.lastPlan = plan
+    local cheaper = Leveling.CheaperWithItemRecipes(plan, Leveling.PlayerOptions(selected, PlanExtra()))
 
     local skill, maxSkill = Leveling.LiveSkill(selected)
     window.skillFS:SetText(skill
@@ -405,7 +520,7 @@ local function Refresh()
         or L("LVL_NO_PROFESSION", "Not learned on this character: planning from skill 1"))
 
     local colors = Colors()
-    local specs = BuildRows(plan, colors)
+    local specs = BuildRows(plan, cheaper, colors)
     local stripe = 0
     for index, spec in ipairs(specs) do
         rows[index] = rows[index] or CreateRow(index)
@@ -419,10 +534,14 @@ local function Refresh()
     local missing = 0
     for _ in pairs(plan.missing) do missing = missing + 1 end
     -- With prices missing the totals are the known costs: a minimum.
-    local key, text = "LVL_TOTAL", "To %d: about %s, buy %s to be safe%s"
-    if plan.incomplete then key, text = "LVL_TOTAL_PARTIAL", "To %d: at least %s, buy at least %s to be safe%s" end
-    window.totalFS:SetText(L(key, text, plan.reached, Money(plan.expectedCost), Money(plan.buyCost),
-        missing > 0 and L("LVL_MISSING", "  ·  %d prices missing: scan at the Auction House", missing) or "")
+    local key, text = "LVL_TOTAL", "To %d: about %s%s, bring %s to be safe%s"
+    if plan.incomplete then key, text = "LVL_TOTAL_PARTIAL", "To %d: at least %s%s, bring at least %s to be safe%s" end
+    -- With prices missing, cost after selling would be too low to show.
+    local afterSelling = not plan.incomplete and plan.sellBack > 0
+        and L("LVL_TOTAL_SOLD", " (%s after selling to a vendor)", Money(math.max(0, plan.expectedCost - plan.sellBack))) or ""
+    window.totalFS:SetText(L(key, text, plan.reached, Money(plan.expectedCost), afterSelling, Money(plan.buyCost),
+        missing == 1 and L("LVL_MISSING_ONE", "  ·  1 price missing: scan at the Auction House")
+            or missing > 0 and L("LVL_MISSING", "  ·  %d prices missing: scan at the Auction House", missing) or "")
         .. (plan.farm and L("LVL_TOTAL_FARM", "  ·  %s if you farm", Money(plan.farm.buyCost)) or ""))
     UpdateScanButton()
 end
@@ -441,6 +560,12 @@ local function ScanPrices()
     local itemIDs = Leveling.ScanItemIDs(selected, Leveling.PlayerOptions(selected, PlanExtra()))
     scan.ResetQueue()
     for _, itemID in ipairs(itemIDs) do scan.QueueItemScan(itemID, nil, "leveling") end
+    -- What the plan makes, for the Auction House price in each step's tooltip.
+    for _, step in ipairs(window.lastPlan.steps) do
+        if step.kind == "craft" and step.recipe.outputItem ~= 0 then
+            scan.QueueItemScan(step.recipe.outputItem, nil, "leveling")
+        end
+    end
     scan.StartScan()
     print("|cffff8800[GAF]|r " .. L("LVL_SCANNING", "Scanning %d %s materials.", #itemIDs, selected))
     UpdateScanButton()
@@ -500,7 +625,7 @@ local function EnsureWindow()
     helpBtn:SetPushedTexture("Interface\\Common\\help-i")
     helpBtn:SetHighlightTexture("Interface\\Common\\help-i", "ADD")
     AttachTooltip(helpBtn, L("LVL_HELP_TITLE", "How the plan works"), L("LVL_HELP",
-        "Cheapest recipe at each skill, from live prices. Counts cover unlucky skill-ups, and the plan updates as you craft. Visit trainers and vendors to make it exact: until a trainer is seen, its recipes are planned from their yellow skill."))
+        "Cheapest recipe at each skill, from live prices, less what a vendor pays for what you make. Counts cover unlucky skill-ups, and the plan updates as you craft. Visit trainers and vendors to make it exact: until a trainer is seen, its recipes are planned from their yellow skill."))
 
     window.profBtn = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
     window.profBtn:SetSize(MENU_W, 24)
@@ -522,21 +647,21 @@ local function EnsureWindow()
     window.scanBtn:SetText(L("LVL_SCAN", "Scan prices"))
     window.scanBtn:SetScript("OnClick", ScanPrices)
     AttachTooltip(window.scanBtn, L("LVL_SCAN", "Scan prices"), L("LVL_SCAN_TIP",
-        "Scans the materials of the recipes this plan can use from your current skill. Open the Auction House first. While scanning: click to stop."))
+        "Scans the materials of the recipes this plan can use from your current skill, and what the plan makes. Open the Auction House first. While scanning: click to stop."))
 
     window.itemCheck = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
     window.itemCheck:SetSize(24, 24)
     window.itemCheck:SetPoint("TOPLEFT", window, "TOPLEFT", 14, -98)
     local itemLabel = window:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     itemLabel:SetPoint("LEFT", window.itemCheck, "RIGHT", 2, 0)
-    itemLabel:SetText(L("LVL_USE_ITEMS", "Also use recipes from vendors and drops"))
+    itemLabel:SetText(L("LVL_USE_ITEMS", "Also use recipes from drops and quests"))
     window.itemCheck:SetScript("OnClick", function(self)
         if GAM.db and GAM.db.options then GAM.db.options.levelingItemRecipes = self:GetChecked() and true or false end
         Refresh()
     end)
-    AttachTooltip(window.itemCheck, L("LVL_USE_ITEMS", "Also use recipes from vendors and drops"),
+    AttachTooltip(window.itemCheck, L("LVL_USE_ITEMS", "Also use recipes from drops and quests"),
         L("LVL_USE_ITEMS_TIP",
-            "Off: the plan uses recipes you know and trainer recipes, and names a recipe item only where nothing else gives skill-ups. On: any recipe item can be picked if it is cheaper."))
+            "Off: the plan uses recipes you know, trainer recipes and recipes vendors sell for gold, and names any other only where nothing else gives skill-ups. On: drops, quest rewards and recipes that need reputation, another currency or a certain NPC can be picked too if they are cheaper."))
 
     window.profMenu = CreateFrame("Frame", nil, window, "BackdropTemplate")
     window.profMenu:SetPoint("TOPLEFT", window.profBtn, "BOTTOMLEFT", 0, -2)
@@ -596,7 +721,7 @@ local function EnsureWindow()
     local common = GAM.UI.MainWindowCommon
     if common and common.StyleComfortableButton then
         common.StyleComfortableButton(window.profBtn, false)
-        common.StyleComfortableButton(window.scanBtn, false)
+        common.StyleComfortableButton(window.scanBtn, true)   -- the window's one main action
     end
     window:SetScript("OnShow", function()
         window.itemCheck:SetChecked(GAM.db and GAM.db.options and GAM.db.options.levelingItemRecipes == true)

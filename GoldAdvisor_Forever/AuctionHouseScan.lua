@@ -75,7 +75,7 @@ function AHScan.SetProgressCallback(fn)
 end
 
 local function FireProgress(isComplete)
-    if not isComplete and not scanning then
+    if not isComplete and not scanning and not AHScan._pendingResume then
         return
     end
     if progressCallback then
@@ -105,8 +105,8 @@ end
 -- ComputePriceForQty: average unit price for `requiredQty` units using live
 -- session caches (commodity → item) then persisted raw as fallback.
 -- Returns avg, min, max, count, isStale; nil if no raw data is available.
-function AHScan.ComputePriceForQty(itemID, requiredQty)
-    return Results.ComputePriceForQty(itemID, requiredQty)
+function AHScan.ComputePriceForQty(itemID, requiredQty, buying)
+    return Results.ComputePriceForQty(itemID, requiredQty, buying)
 end
 
 -- ===== Queue helpers =====
@@ -216,7 +216,7 @@ end
 -- ITEM_SEARCH_RESULTS_UPDATED for non-commodities — both handlers wired in Core.
 
 local function SendPriceQuery(entry)
-    local itemKey = Results.GetCachedItemKey(entry.itemID)
+    local itemKey = Results.GetSearchKey(entry.itemID)
     if not itemKey then
         GAM.Log.Warn("AHScan: no itemKey for itemID=%d", entry.itemID)
         return false
@@ -297,6 +297,7 @@ local function PauseScanForAHClose()
     scanning = false
     if ticker then ticker:Cancel(); ticker = nil end
     GAM.Log.Info(GAM.L["SCAN_AH_CLOSED"])
+    FireProgress(false)
 end
 
 local ScheduleAttemptTimeout
@@ -330,6 +331,25 @@ local function LogPriceResult(entry, avg, rows, depthComplete)
     end
 end
 
+-- What is saved of an item's listings besides its prices: the depth curve and likely bait.
+local function DepthAndBait(itemID, rows, full)
+    return Results.BuildDepthCurve(rows, full),
+        GAM.PostingModel.Tiers(rows, GAM.PriceHistory.Usual(itemID, GAM.PriceHistory.BAIT_MIN_DAYS)).bait
+end
+
+-- The player bought these units, so they are no longer for sale: without this every
+-- suggestion and cost would count on them again until the next scan.
+function AHScan.TakeBought(itemID, qty)
+    local rows, full = Results.TakeBought(itemID, qty)
+    if not rows then return end
+    local avg, lowest = Results.ComputeStatsFromRows(rows, GAM.C.MARKET_SAMPLE_UNITS)
+    if avg then
+        GAM.Pricing.StoreLeft(itemID, avg, lowest, DepthAndBait(itemID, rows, full))
+    else
+        GAM.Pricing.StoreNotListed(itemID)
+    end
+end
+
 local function CompletePriceSuccess(entry, resultType, rows, depthComplete)
     -- Reference price: the fixed sample depth with bait removed.
     local targetQty = GAM.C.MARKET_SAMPLE_UNITS or 50
@@ -342,7 +362,7 @@ local function CompletePriceSuccess(entry, resultType, rows, depthComplete)
     end
     if not avg then return false end
 
-    GAM.Pricing.StorePrice(entry.itemID, avg, minPrice, Results.BuildDepthCurve(rows, entry.fullResults))
+    GAM.Pricing.StorePrice(entry.itemID, avg, minPrice, DepthAndBait(entry.itemID, rows, entry.fullResults))
     changedItems[entry.itemID] = true
     pricedThisScan[entry.itemID] = true
     if entry.callback then
@@ -365,8 +385,10 @@ end
 local function RequestMoreIfNeeded(entry, attempt, resultType, rows)
     -- Page as deep as the item is needed; pricing never invents unlisted units
     -- (anything past what was read is priced at the highest price seen).
-    local targetQty = AHScan.DepthFor(entry.itemID)
-    local listed = Results.GetListedQuantity(rows)
+    -- Gear with random suffixes is read to the end: each suffix has its own price, and
+    -- the wanted one can be the most expensive.
+    local targetQty = Results.HasSuffixes(rows) and math.huge or AHScan.DepthFor(entry.itemID)
+    local listed = Results.GetListedQuantity(Results.OthersRows(rows))   -- the player's own cannot be bought
     local full = Query.HasFullResults(resultType, entry.itemID, entry.resultItemKey or entry.queryItemKey)
     entry.fullResults = full == true
     -- A page was asked for and has not arrived (same rows): keep waiting
@@ -408,8 +430,8 @@ local function TryProcessAvailableResults(entry, attempt, preferredType)
     if not IsCurrentAttempt(entry, attempt) then return false end
     local types = preferredType and { preferredType } or { "commodity", "item" }
     for _, resultType in ipairs(types) do
-        -- Read the rows only when Blizzard's result count changed (a new
-        -- page): polls in between reuse the last read.
+        -- Read the rows only after a results event or when Blizzard's result
+        -- count changed (a new page): polls in between reuse the last read.
         local key = entry.resultItemKey or entry.queryItemKey
         local okCount, count
         if resultType == "commodity" then
@@ -459,8 +481,9 @@ local function RetryEmptySearch(entry)
 end
 
 -- Blizzard answered and says the answer is complete, with no rows: nobody
--- lists the item. Forever item IDs are exact (no ranks or variants), so a
--- second search or a name search cannot find more; finish it now.
+-- lists the item. Only after an answer: it also says "complete" for a search
+-- it ignored. Forever item IDs are exact (no ranks or variants), so a second
+-- search or a name search cannot find more; finish it now.
 local function NoListings(entry, resultType)
     return Query.HasFullResults(resultType, entry.itemID, entry.resultItemKey or entry.queryItemKey) == true
 end
@@ -488,7 +511,7 @@ end
 local function HandleConfirmedEmpty(entry, attempt, resultType)
     if not IsCurrentAttempt(entry, attempt) then return end
     Query.Record(entry, "EMPTY", resultType)
-    if NoListings(entry, resultType) then CompleteNotListed(entry, resultType); return end
+    if entry.lastResultType and NoListings(entry, resultType) then CompleteNotListed(entry, resultType); return end
     if RetryEmptySearch(entry) then return end
     if resultType == "commodity" and not entry.browseFallbackUsed then
         BeginBrowseFallback(entry)
@@ -525,6 +548,11 @@ ScheduleAttemptTimeout = function(entry, attempt)
             waitingForResults = false
             pendingEntry = nil
             RetryOrCompleteFailure(entry, "timeout")
+            return
+        end
+        -- No answer to a recipe or writ: its key may be wrong, so look it up by name.
+        if not entry.lastResultType and not entry.browseFallbackUsed and Results.IsSoldSinglyByLevel(entry.queryItemKey) then
+            BeginBrowseFallback(entry)
             return
         end
         HandleConfirmedEmpty(entry, attempt, entry.lastResultType or "commodity")
@@ -570,6 +598,21 @@ BeginBrowseFallback = function(entry)
     return true
 end
 
+-- Asks for the data of the next queued items, so it has arrived by their turn.
+-- Returns false while the first one should still wait for its own.
+local function LoadNextItems()
+    local now = GetTime()
+    for index = queueHead, math.min(#scanQueue, queueHead + GAM.C.AH_ITEM_LOAD_AHEAD) do
+        local entry = scanQueue[index]
+        if not entry.isNameScan and not entry.itemLoaded then
+            entry.itemLoaded = Query.IsItemLoaded(Results.GetCachedItemKey(entry.itemID))
+            entry.loadAskedAt = entry.loadAskedAt or now
+        end
+    end
+    local first = scanQueue[queueHead]
+    return first.isNameScan or first.itemLoaded or now - first.loadAskedAt >= GAM.C.AH_ITEM_LOAD_WAIT
+end
+
 local function ProcessNextInQueue()
     if not scanning then return end
     if not GAM.ahOpen then
@@ -608,6 +651,7 @@ local function ProcessNextInQueue()
         return
     end
 
+    if not LoadNextItems() then return end
     local now = GetTime()
     if (now - lastQueryTime) < SCAN_DELAY then return end
     if not Query.IsThrottleReady() then
@@ -658,6 +702,7 @@ function AHScan.OnCommodityResults(itemID)
     local entry = pendingEntry
     local attempt = activeAttempt
     entry.lastResultType = "commodity"
+    entry.rows = nil
     Query.Record(entry, "COMMODITY_UPDATED", tostring(itemID))
 
     local function TryRead(attemptsLeft)
@@ -689,6 +734,7 @@ function AHScan.OnItemResults(itemKey)
     local entry = pendingEntry
     local attempt = activeAttempt
     entry.lastResultType = "item"
+    entry.rows = nil
     entry.resultItemKey = itemKey
     Query.Record(entry, "ITEM_UPDATED",
         tostring(itemKey.itemID) .. ":" .. tostring(itemKey.itemLevel or 0))
@@ -943,6 +989,15 @@ end
 
 -- QueueStratListItems: queues price scans for a specific list of strats.
 -- Use this when scanning a filtered/selected subset (e.g. one profession).
+-- What a strategy's gear gives when disenchanted, for its disenchant value.
+local function QueueDisenchantMaterials(strat, strategyKey)
+    if not (strat.boe and strat.output) then return end
+    for _, material in ipairs(GAM.Disenchant.Materials(strat.output.itemIDs[1]) or {}) do
+        EnqueuePriceScan(material.itemID, nil, GAM.Disenchant.MaterialName(material.itemID), nil,
+            "disenchant material", strategyKey)
+    end
+end
+
 function AHScan.QueueStratListItems(stratList, patchTag)
     patchTag = patchTag or GAM.C.DEFAULT_PATCH
     local pdb = GAM:GetPatchDB(patchTag)
@@ -965,6 +1020,7 @@ function AHScan.QueueStratListItems(stratList, patchTag)
     for _, strat in ipairs(stratList or {}) do
         local strategyKey = strat.id or strat.key or strat.stratName
         tryQueueItem(strat.output, "strategy output", strategyKey)
+        QueueDisenchantMaterials(strat, strategyKey)
         for _, r in ipairs(strat.reagents or {}) do
             tryQueueItem(r, "strategy input", strategyKey)
             QueueCheapestAlternatives(r, patchTag, strategyKey)
@@ -1015,6 +1071,7 @@ function AHScan.QueueAllStratItems(patchTag)
     for _, strat in ipairs(strats) do
         local strategyKey = strat.id or strat.key or strat.stratName
         tryQueueItem(strat.output, "strategy output", strategyKey)
+        QueueDisenchantMaterials(strat, strategyKey)
         for _, r in ipairs(strat.reagents or {}) do
             tryQueueItem(r, "strategy input", strategyKey)
             QueueCheapestAlternatives(r, patchTag, strategyKey)
@@ -1098,11 +1155,22 @@ function AHScan.StartScan()
     end)
 end
 
+local function DropQueue()
+    scanQueue       = {}
+    queueHead       = 1
+    failedQueue     = {}
+    priceScanQueued = {}
+    nameScanQueued  = {}
+    queueNeeds      = nil
+end
+
+-- Also drops what was still waiting: the next small price check would scan it all.
 function AHScan.StopScan()
     scanning = false
     if ticker then ticker:Cancel(); ticker = nil end
     InvalidatePendingAttempt()
     AHScan._pendingResume = false
+    DropQueue()
     FireProgress(true)
     GAM.Log.Info("AHScan: stopped by user.")
 end
@@ -1113,6 +1181,11 @@ end
 
 function AHScan.IsScanning()
     return scanning
+end
+
+-- Whether closing the Auction House interrupted a scan that opening it carries on.
+function AHScan.IsPaused()
+    return AHScan._pendingResume
 end
 
 -- Returns done, total for external progress display
@@ -1166,12 +1239,7 @@ function AHScan.ResetQueue()
     if ticker then ticker:Cancel(); ticker = nil end
     InvalidatePendingAttempt()
     AHScan._pendingResume = false
-    scanQueue       = {}
-    queueHead       = 1
-    failedQueue     = {}
-    priceScanQueued = {}
-    nameScanQueued  = {}
-    queueNeeds      = nil
+    DropQueue()
     totalEver       = 0
     doneCount       = 0
     completedDiagnostics = {}

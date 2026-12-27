@@ -74,6 +74,60 @@ function Market.BreakEvenNow(breakEven, savedCut)
     return breakEven * (1 - savedCut) / (1 - cut)
 end
 
+-- The price one of a scanned item sells for (a price book's entry): the lowest
+-- listing, or the item's normal price when that one is a troll's; nil when
+-- nothing is listed. Second value: whether it is a troll's.
+local function SalePrice(entry)
+    if entry.curve and entry.curve.listed == 0 then return nil, entry.unreliable end
+    if entry.unreliable then return entry.saleRef or entry.normal, true end
+    return entry.minPrice, false
+end
+
+-- What selling one at the active Auction House leaves after its cut; nil when
+-- it has no price or nothing is listed.
+function Market.NetSale(itemID)
+    local entry = GAM:GetRealmCache()[itemID]
+    local price = entry and SalePrice(entry)
+    return price and math.floor(price * (1 - Market.GetCut())) or nil
+end
+
+-- The same for something you still have to make: a price far above usual is not counted on.
+function Market.ExpectedNetSale(itemID)
+    local entry = GAM:GetRealmCache()[itemID]
+    local price = entry and GAM.Pricing.ExpectedSale(itemID, (SalePrice(entry)))
+    return price and math.floor(price * (1 - Market.GetCut())) or nil
+end
+
+-- Where one of an item can be sold, best first: your faction's Auction House, the
+-- neutral one and a vendor. { place, net (after the cut; nil when nothing is listed),
+-- listed, partial (the scan stopped early: at least that many), unreliable, ts }; a house
+-- never scanned for the item is { place }. Prices are the lowest listing, or the item's
+-- normal price when that one is a troll's (unreliable).
+function Market.SalePlaces(itemID)
+    local places = {}
+    local faction = PlayerFaction()
+    for _, market in ipairs(faction == "Neutral" and { "Neutral" } or { faction, "Neutral" }) do
+        local book = GAM.db.priceCache[GAM:GetMarketKey(market)]
+        local entry = book and book[itemID]
+        local place = { place = market }
+        if entry then
+            local price, unreliable = SalePrice(entry)
+            place.unreliable = unreliable or nil
+            local curve = entry.curve or {}
+            place.listed, place.partial, place.ts = curve.listed, curve.full == false, entry.ts
+            if price then place.net = math.floor(price * (1 - Market.GetCut(market))) end
+        end
+        places[#places + 1] = place
+    end
+    local vendor = GAM.ForeverVendorSell and GAM.ForeverVendorSell[itemID]
+    if vendor then places[#places + 1] = { place = "Vendor", net = vendor } end
+    table.sort(places, function(a, b)
+        if (a.net or 0) ~= (b.net or 0) then return (a.net or 0) > (b.net or 0) end
+        return a.place < b.place
+    end)
+    return places
+end
+
 -- Switch price book and cut. Returns true when the market changed.
 function Market.SetActive(market)
     local opts = GAM.db and GAM.db.options

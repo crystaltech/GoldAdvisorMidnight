@@ -26,3 +26,16 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+WoW-Professions
+===============
+
+Trainer names and places, the skill trainer recipes are used from, some
+recipe vendors, quests and drops, the cloth, leather and fishing spots in the
+profession guide, the Merchant's Favor each Waylaid Crate gives and recipes cost, and who drops
+the camp blueprints come from the WoW: Forever guides at:
+https://www.wow-professions.com/forever
+
+Only facts are used, no guide text or images. WoW-Professions is not affiliated
+with this addon and does not endorse it.

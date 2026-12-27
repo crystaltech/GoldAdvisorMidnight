@@ -99,10 +99,12 @@ function QuickBuy.CreateController(deps)
         return false, message
     end
 
+    -- quotedTotal: the Auction House's live price for it, newer than any scan.
     local function RouteVendor(entry, quotedTotal)
         if not (entry and GAM.VendorPrices and GAM.VendorPrices.ResolvePurchase) then return false end
         local source, price, basis = GAM.VendorPrices.ResolvePurchase(entry.itemID, entry.quantity, quotedTotal)
         if source ~= "vendor" then return false end
+        if quotedTotal then GAM.Pricing.StoreQuote(entry.itemID, entry.quantity, quotedTotal / entry.quantity) end
         CancelQuote()
         local list = controller.list
         list.vendorEntries = list.vendorEntries or {}
@@ -112,9 +114,52 @@ function QuickBuy.CreateController(deps)
         if deps.onVendor then deps.onVendor(entry, list) end
         ClearPending()
         controller.state.phase = "idle"
-        controller.state.lastError = nil
+        controller.state.lastError = quotedTotal and L("QB_VENDOR_CHEAPER",
+            "%s now costs more here than at a vendor. Buy it there.", entry.name or tostring(entry.itemID)) or nil
+        controller.vendorCheaper = quotedTotal and { itemID = entry.itemID, message = controller.state.lastError } or nil
         Changed()
         return true
+    end
+
+    -- The pending purchase leaves the list and counts as in the mail. unconfirmed: the
+    -- Auction House never answered. It has probably been paid, so it is not offered
+    -- again until its mail is collected or the player clears it on Shopping.
+    local function FinishPurchase(unconfirmed)
+        local state = controller.state
+        local purchasedEntry = state.pendingEntry
+        local purchasedQty = state.pendingQty
+        local deferred = controller.deferredList
+        controller.deferredList = nil
+        if deferred and deferred ~= controller.list then
+            ApplyPurchasedQuantity(deferred, purchasedEntry.itemID, purchasedQty)
+        end
+        if deps.onReceipt then
+            deps.onReceipt(purchasedEntry, purchasedQty, state.quoteTotalPrice, "auction", controller.list, unconfirmed)
+        end
+        if deps.onPurchased then
+            deps.onPurchased(purchasedEntry, purchasedQty, controller.list, unconfirmed)
+        end
+        RemoveEntry(controller.list, purchasedEntry)
+        -- A list rebuilt by the receipt callback already includes the purchase.
+        controller.list = controller.deferredList or deferred or controller.list
+        controller.deferredList = nil
+        ClearPending()
+        state.lastError = unconfirmed and L("QB_NO_CONFIRMATION",
+            "No confirmation for %s. Look in your mailbox; if it is not there, press Clear hold on the Shopping tab.",
+            purchasedEntry.name or (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(purchasedEntry.itemID)) or "?")
+            or nil
+        controller.noConfirmation = unconfirmed and { itemID = purchasedEntry.itemID, message = state.lastError } or nil
+        if FirstEntry(controller.list) then
+            state.phase = "idle"
+            state.active = true
+        else
+            state.phase = "complete"
+            state.active = false
+        end
+        Changed()
+        if state.phase == "complete" and not unconfirmed and deps.onComplete then
+            deps.onComplete(controller)
+        end
     end
 
     local function ConfirmPending()
@@ -137,19 +182,12 @@ function QuickBuy.CreateController(deps)
         state.phase = "purchasing"
         state.lastError = nil
         -- The confirmation can be lost: after a while move on instead of
-        -- waiting forever. The entry leaves the list (it probably went
-        -- through; its mail records it), and the player checks the mailbox
-        -- before buying it again.
+        -- waiting forever.
         local attempt, entry = state.attemptID, state.pendingEntry
         if deps.after then
             deps.after(PURCHASE_TIMEOUT, function()
                 if state.phase ~= "purchasing" or state.attemptID ~= attempt or state.pendingEntry ~= entry then return end
-                RemoveEntry(controller.list, entry)
-                ClearPending()
-                state.phase = FirstEntry(controller.list) and "idle" or "complete"
-                state.lastError = L("QB_NO_CONFIRMATION", "No confirmation for %s from the Auction House. Check your mailbox before buying it again.",
-                    entry.name or (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(entry.itemID)) or "?")
-                Changed()
+                FinishPurchase(true)
             end)
         end
         Changed()
@@ -171,6 +209,39 @@ function QuickBuy.CreateController(deps)
         end
     end
 
+    -- The first material to buy at the Auction House: Click leaves those that a
+    -- vendor now sells for less to the vendor.
+    function controller:GetAuctionEntry()
+        for _, entry in ipairs((self.list and self.list.entries) or {}) do
+            if GAM.VendorPrices.ResolvePurchase(entry.itemID, entry.quantity) ~= "vendor" then return entry end
+        end
+    end
+
+    -- Why the last press bought nothing. That a vendor is cheaper holds only while the
+    -- material is still needed and no scan says otherwise.
+    function controller:GetProblem()
+        local problem, cheaper = self.state.lastError, self.vendorCheaper
+        if not (cheaper and problem == cheaper.message) then return problem end
+        for _, entry in ipairs((self.list and self.list.vendorEntries) or {}) do
+            if entry.itemID == cheaper.itemID
+                    and GAM.VendorPrices.ResolvePurchase(entry.itemID, entry.quantity) == "vendor" then
+                return problem
+            end
+        end
+    end
+
+    -- Prices, stock and scan age can change what comes next after the button was
+    -- drawn. Then the press buys nothing and the button names the new material.
+    local function IsOtherItem(entry, shownItemID)
+        if not shownItemID or entry.itemID == shownItemID then return false end
+        local state = controller.state
+        state.active = false
+        state.phase = "idle"
+        state.lastError = L("QB_ITEM_CHANGED", "The next material changed. Nothing was bought; press Buy again for this one.")
+        Changed()
+        return true
+    end
+
     local function FinishVendor(message)
         local state = controller.state
         state.vendorPending = nil
@@ -181,6 +252,17 @@ function QuickBuy.CreateController(deps)
         -- A sync generated during delivery can contain pre-delivery quantities.
         controller.deferredList = nil
         Changed()
+    end
+
+    -- How many one click buys from the vendor: whole bundles, as far as its stock and
+    -- your gold reach. It takes several purchases when that is more than one stack.
+    function controller:MerchantQuantity(entry, offer)
+        local quantity = math.ceil(entry.quantity / offer.bundle) * offer.bundle
+        if offer.available >= 0 then quantity = math.min(quantity, offer.available) end
+        if offer.unitPrice > 0 then
+            quantity = math.min(quantity, math.floor((deps.getMoney() or 0) / offer.unitPrice))
+        end
+        return math.floor(quantity / offer.bundle) * offer.bundle
     end
 
     local function SubmitVendorBatch(pending)
@@ -198,13 +280,13 @@ function QuickBuy.CreateController(deps)
             FinishVendor(L("WF_AH_CHEAPER", "The Auction House is cheaper. Buy this material there."))
             return false
         end
-        local quantity = math.ceil(pending.entry.quantity / offer.bundle) * offer.bundle
-        quantity = math.min(quantity, offer.maxStack)
-        if offer.available >= 0 then quantity = math.min(quantity, offer.available) end
-        if offer.unitPrice > 0 then
-            quantity = math.min(quantity, math.floor((deps.getMoney() or 0) / offer.unitPrice))
+        local buyable = controller:MerchantQuantity(pending.entry, offer)
+        if pending.left <= 0 and buyable > 0 then
+            -- All of this press has arrived; what a restock added takes another press.
+            FinishVendor()
+            return false
         end
-        quantity = math.floor(quantity / offer.bundle) * offer.bundle
+        local quantity = math.floor(math.min(buyable, pending.left, offer.maxStack) / offer.bundle) * offer.bundle
         if quantity <= 0 then
             FinishVendor(L("WF_VENDOR_LIMIT", "Not enough gold or vendor stock for another bundle. Remaining items stay on the list."))
             return false
@@ -230,14 +312,18 @@ function QuickBuy.CreateController(deps)
         return true
     end
 
-    function controller:ClickVendor()
+    -- shownItemID, shownQuantity: what the pressed button named, if it named something.
+    -- One press never buys more than that, also when the vendor has restocked since.
+    function controller:ClickVendor(shownItemID, shownQuantity)
         if self.state.phase ~= "idle" and self.state.phase ~= "complete" then return false end
-        local entry, _, entries = self:GetVendorEntry()
-        if not entry then return false end
+        local entry, offer, entries = self:GetVendorEntry()
+        if not entry or IsOtherItem(entry, shownItemID) then return false end
         self.state.phase = "vendorPurchasing"
         self.state.active = true
         self.state.lastError = nil
-        local pending = { entry = entry, entries = entries }
+        local buyable = self:MerchantQuantity(entry, offer)
+        -- left: how many this press may still buy.
+        local pending = { entry = entry, entries = entries, left = math.min(buyable, shownQuantity or buyable) }
         self.state.vendorPending = pending
         return SubmitVendorBatch(pending)
     end
@@ -249,6 +335,7 @@ function QuickBuy.CreateController(deps)
             math.max(0, deps.getItemCount(pending.entry.itemID) - pending.before))
         if received <= 0 then return false end
         pending.entry.quantity = math.max(0, pending.entry.quantity - received)
+        pending.left = pending.left - received
         pending.before = pending.before + received
         if deps.onReceipt then
             deps.onReceipt(pending.entry, received, received * (pending.unitPrice or 0), "vendor", self.list)
@@ -309,7 +396,8 @@ function QuickBuy.CreateController(deps)
         Changed()
     end
 
-    function controller:Click()
+    -- shownItemID: the material the pressed button named, if it named one.
+    function controller:Click(shownItemID)
         local state = self.state
         if state.phase == "approval" then
             return ConfirmPending()
@@ -329,6 +417,7 @@ function QuickBuy.CreateController(deps)
             Changed()
             return false, L("QB_ERR_EMPTY", "No items remain in the shopping list.")
         end
+        if IsOtherItem(entry, shownItemID) then return false, state.lastError end
 
         local itemID = tonumber(entry.itemID)
         local quantity = math.floor(tonumber(entry.quantity) or 0)
@@ -440,39 +529,15 @@ function QuickBuy.CreateController(deps)
     end
 
     function controller:OnPurchaseSucceeded()
-        local state = self.state
-        if state.phase ~= "purchasing" or not state.pendingEntry then return false end
-        local purchasedEntry = state.pendingEntry
-        local purchasedQty = state.pendingQty
-        local deferred = self.deferredList
-        self.deferredList = nil
-        if deferred and deferred ~= self.list then
-            ApplyPurchasedQuantity(deferred, purchasedEntry.itemID, purchasedQty)
-        end
-        if deps.onReceipt then
-            deps.onReceipt(purchasedEntry, purchasedQty, state.quoteTotalPrice, "auction", self.list)
-        end
-        if deps.onPurchased then
-            deps.onPurchased(purchasedEntry, purchasedQty, self.list)
-        end
-        RemoveEntry(self.list, purchasedEntry)
-        -- A list rebuilt by the receipt callback already includes the purchase.
-        self.list = self.deferredList or deferred or self.list
-        self.deferredList = nil
-        ClearPending()
-        state.lastError = nil
-        if FirstEntry(self.list) then
-            state.phase = "idle"
-            state.active = true
-        else
-            state.phase = "complete"
-            state.active = false
-        end
-        Changed()
-        if state.phase == "complete" and deps.onComplete then
-            deps.onComplete(controller)
-        end
+        if self.state.phase ~= "purchasing" or not self.state.pendingEntry then return false end
+        FinishPurchase()
         return true
+    end
+
+    -- Stops waiting for an answer: at the mailbox, so that a mail collected now is
+    -- known as this purchase, and at logout or /reload, which would forget it.
+    function controller:StopWaiting()
+        if self.state.phase == "purchasing" and self.state.pendingEntry then FinishPurchase(true) end
     end
 
     function controller:Skip()
@@ -554,6 +619,26 @@ local function FormatMoney(value)
     return value and tostring(value) or "—"
 end
 
+-- What the player was told a purchase would cost, in whole copper, or nil without a price.
+local function EstimatedTotal(entry, quantity)
+    local unitPrice = tonumber(entry.unitPrice)
+    return unitPrice and unitPrice > 0 and math.floor(quantity * unitPrice + 0.5) or nil
+end
+
+-- How the Auction House's total compares with what the player was told.
+local function PriceChange(entry, quantity, liveTotal)
+    local before = EstimatedTotal(entry, quantity)
+    if not before then
+        return L("QB_NO_ESTIMATE", "No recent scan price to compare with.") .. " "
+            .. L("WF_REVIEW_PRICE", "Review the live total before buying.")
+    end
+    local change = liveTotal - before
+    if change == 0 then return L("QB_PRICE_SAME", "Was %s · same total", FormatMoney(before)) end
+    local sign = change > 0 and "+" or "-"
+    return L("QB_PRICE_CHANGE", "Was %s · %s%s (%s%d%%)", FormatMoney(before), sign, FormatMoney(math.abs(change)),
+        sign, math.floor(math.abs(change) / before * 100 + 0.5))
+end
+
 local function RefreshSignature(list)
     if not list then return end
     local parts = {}
@@ -578,46 +663,57 @@ function QuickBuy.GetPresentation()
     local context = QuickBuy.GetContext()
     local vendorEntry, offer = controller:GetVendorEntry()
     local entry = state.pendingEntry or (state.vendorPending and state.vendorPending.entry)
-        or (context == "vendor" and vendorEntry) or (context ~= "vendor" and FirstEntry(list))
-    local title = context == "vendor" and L("WF_QUICK_BUY_VENDOR", "Quick Buy: Craft Queue - Vendor") or L("WF_QUICK_BUY_AH", "Quick Buy: Craft Queue - Auction House")
+        or (context == "vendor" and vendorEntry) or (context ~= "vendor" and controller:GetAuctionEntry())
+    local title = context == "vendor" and L("WF_QUICK_BUY_VENDOR", "Quick Buy: Queue - Vendor") or L("WF_QUICK_BUY_AH", "Quick Buy: Queue - Auction House")
     local progress = L("WF_BUY_REMAINING", "%d remaining", #(list.entries or {}) + #(list.vendorEntries or {}))
     local listEmpty = #(list.entries or {}) == 0 and #(list.vendorEntries or {}) == 0
+    local unconfirmed = listEmpty and GAM.CraftPlan and GAM.CraftPlan.UnconfirmedNotice()
     local itemText = entry and (entry.name or tostring(entry.itemID))
+        or unconfirmed
         or (listEmpty and L("WF_QUICK_BUY_EMPTY_TITLE", "Your shopping list is empty"))
         or L("WF_NO_MATERIALS_HERE", "No materials needed here")
     local quantity = entry and math.max(0, tonumber(entry.quantity) or 0) or 0
-    local total = state.quoteTotalPrice or (entry and entry.unitPrice and quantity * entry.unitPrice)
+    local total = state.quoteTotalPrice or (entry and EstimatedTotal(entry, quantity))
     if context == "vendor" and offer and entry then
-        quantity = math.ceil(quantity / offer.bundle) * offer.bundle
+        local buyable = controller:MerchantQuantity(entry, offer)
+        -- Nothing: the click says that gold or stock is short, for what is needed.
+        quantity = buyable > 0 and buyable or math.ceil(quantity / offer.bundle) * offer.bundle
         total = quantity * offer.unitPrice
     end
     local quantityFormat = state.quoteTotalPrice
         and (GAM.L and GAM.L["WF_BUY_TOTAL"] or "Quantity: %d · Total: %s")
         or (GAM.L and GAM.L["WF_BUY_ESTIMATE"] or "Quantity: %d · Est. total: %s")
     local quantityText = entry and string.format(quantityFormat, quantity, FormatMoney(total)) or ""
-    local label, message = (GAM.L and GAM.L["WF_BUY"] or "Buy"), state.lastError
+    local label = entry and L("WF_BUY_ITEM", "Buy %d %s", quantity, itemText) or L("WF_BUY", "Buy")
+    local problem = controller:GetProblem()
+    local message = problem
     local enabled = entry ~= nil and context ~= nil
     if state.phase == "quoting" then
         label, message, enabled = (GAM.L and GAM.L["WF_CHECKING"] or "Checking price…"), (GAM.L and GAM.L["WF_WAIT_QUOTE"] or "Waiting for the Auction House quote."), false
     elseif state.phase == "purchasing" or state.phase == "vendorPurchasing" then
         label, message, enabled = (GAM.L and GAM.L["WF_PURCHASING"] or "Purchasing…"), (GAM.L and GAM.L["WF_WAIT_PURCHASE"] or "Waiting for purchase confirmation."), false
     elseif state.phase == "approval" then
-        label, message = (GAM.L and GAM.L["WF_ACCEPT_PRICE"] or "Accept price"), (GAM.L and GAM.L["WF_REVIEW_PRICE"] or "Review the live total before buying.")
+        label = L("WF_ACCEPT_PRICE", "Accept %s", FormatMoney(total))
+        message = PriceChange(entry, quantity, total)
     elseif not entry and listEmpty then
         -- Quick Buy buys the Craft Queue's materials; with nothing queued,
         -- say so instead of opening an empty window.
         enabled = false
-        message = L("WF_QUICK_BUY_EMPTY", "Add strategies to the Craft Queue (Add to Queue in Details), then use Quick Buy at the Auction House or a vendor.")
+        message = message
+            or unconfirmed and L("QB_UNCONFIRMED_HELP", "The Auction House did not confirm it. If it is not in your mailbox, press Clear hold on the Shopping tab.")
+            or L("WF_QUICK_BUY_EMPTY", "On the Strats tab, pick a craft and press its gold Queue button. Then use Quick Buy at the Auction House or a vendor.")
     elseif not context then
         message = L("WF_VISIT_PURCHASE", "Visit a vendor or the Auction House.")
     elseif not entry then
-        label, message, enabled = (GAM.L and GAM.L["WF_COMPLETE"] or "Complete"), L("WF_LOCATION_COMPLETE", "No materials needed at this location."), false
+        label, enabled = (GAM.L and GAM.L["WF_COMPLETE"] or "Complete"), false
+        message = message or L("WF_LOCATION_COMPLETE", "No materials needed at this location.")
     elseif not message then
         message = context == "vendor" and L("WF_BUY_BUNDLES", "Buy the required bundles from this vendor.")
             or L("WF_LIVE_PRICE_POLICY", "Buy at the live price. Increases over 5% require confirmation.")
     end
     return {title=title, progress=progress, item=itemText, quantity=quantityText,
-        message=message or "", label=label, enabled=enabled, phase=state.phase, entry=entry}
+        message=message or "", label=label, enabled=enabled, phase=state.phase, entry=entry,
+        units=quantity, problem=problem}
 end
 
 local function InlineVisible()
@@ -631,6 +727,7 @@ local function RefreshWindow()
     refs.title:SetText(view.title); refs.progress:SetText(view.progress)
     refs.item:SetText(view.item); refs.quantity:SetText(view.quantity)
     refs.status:SetText(view.message)
+    refs.shownItemID, refs.shownQuantity = view.entry and view.entry.itemID, view.units
     refs.buy:SetText(view.label); refs.buy:SetEnabled(view.enabled); refs.buy:SetAlpha(view.enabled and 1 or 0.5)
 end
 
@@ -650,7 +747,9 @@ RefreshContext = function(syncList)
     end
     local list = controller:GetList() or {}
     local relevant = context == "vendor" and controller:GetVendorEntry()
-        or context == "auction" and FirstEntry(list)
+        or context == "auction" and controller:GetAuctionEntry()
+        -- An open window stays to say why its last purchase left the list.
+        or context == "auction" and controller:GetProblem() and window:IsShown()
     if not InlineVisible() and context and (relevant or not idle) and dismissedContext ~= context then
         if not window:IsShown() then
             local owner = context == "vendor" and MerchantFrame or AuctionHouseFrame
@@ -724,10 +823,12 @@ local function BuildWindow()
     refs.status = Field("GameFontHighlightSmall", -87)
     refs.status:SetHeight(36); refs.status:SetWordWrap(true)
     refs.buy = CreateFrame("Button", GAM.RuntimeName("GAMQuickBuyBtn"), window, "UIPanelButtonTemplate")
-    refs.buy:SetSize(154, 26); refs.buy:SetPoint("BOTTOMRIGHT", -12, 10)
+    -- As wide as the window: it names the item and quantity.
+    refs.buy:SetHeight(26); refs.buy:SetPoint("BOTTOMLEFT", 12, 10); refs.buy:SetPoint("BOTTOMRIGHT", -12, 10)
     refs.buy:SetScript("OnClick", function()
         RedrawAfterPurchaseCall(function()
-            if QuickBuy.GetContext() == "vendor" then controller:ClickVendor() else controller:Click() end
+            if QuickBuy.GetContext() == "vendor" then controller:ClickVendor(refs.shownItemID, refs.shownQuantity)
+            else controller:Click(refs.shownItemID) end
         end)
     end)
     local common = GAM.UI and GAM.UI.MainWindowCommon
@@ -772,18 +873,22 @@ function QuickBuy.Init()
         after = function(delay, callback)
             C_Timer.After(delay, callback)
         end,
-        onPurchased = function(entry, quantity, list)
-            if list and list.onPurchased then
-                list.onPurchased(entry, quantity, controller.state.phase == "vendorPurchasing")
+        onPurchased = function(entry, quantity, list, unconfirmed)
+            local fromVendor = controller.state.phase == "vendorPurchasing"
+            if list and list.onPurchased then list.onPurchased(entry, quantity, fromVendor, unconfirmed) end
+            -- A material picked in Shopping was the whole list: go on with the rest of the queue.
+            if not fromVendor and list and list.craftPlan and #list.entries == 1 then
+                controller:SetList(GAM.CraftPlan.CreateShoppingList())
             end
             RemoveAuctionatorEntry(entry, list)
         end,
-        onReceipt = function(entry, quantity, copper, source)
+        onReceipt = function(entry, quantity, copper, source, _, unconfirmed)
+            if source == "auction" and not unconfirmed then GAM.AHScan.TakeBought(entry.itemID, quantity) end
             if not (GAM.CraftHistory and entry) then return end
             -- Auction House purchases are recorded from their mail, at the
             -- invoice price (HistoryCapture); vendor purchases right away.
             if source == "auction" and GAM.HistoryCapture and GAM.HistoryCapture.ExpectPurchase then
-                GAM.HistoryCapture.ExpectPurchase(entry.itemID, quantity, copper, entry.plans)
+                GAM.HistoryCapture.ExpectPurchase(entry.itemID, quantity, copper, entry.plans, unconfirmed)
             else
                 GAM.CraftHistory.RecordPurchase(entry.itemID, quantity, copper, source, entry.plans)
             end
@@ -811,10 +916,11 @@ function QuickBuy.Init()
     -- so vendor price capture and existing inventory handlers remain installed.
     local events = CreateFrame("Frame")
     for _, event in ipairs({ "BAG_UPDATE_DELAYED", "MERCHANT_SHOW", "MERCHANT_UPDATE",
-            "MERCHANT_CLOSED", "PLAYER_MONEY", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED" }) do
+            "MERCHANT_CLOSED", "PLAYER_MONEY", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "PLAYER_LOGOUT", "MAIL_SHOW" }) do
         events:RegisterEvent(event)
     end
     events:SetScript("OnEvent", function(_, event)
+        if event == "PLAYER_LOGOUT" or event == "MAIL_SHOW" then controller:StopWaiting(); return end
         if event == "MERCHANT_SHOW" then vendorOpen = true; dismissedContext = nil end
         if event == "AUCTION_HOUSE_SHOW" then auctionOpen = true; dismissedContext = nil end
         if event == "MERCHANT_CLOSED" then vendorOpen = false; controller:Reset(); window._gamUserOpened = nil end
@@ -857,15 +963,17 @@ function QuickBuy.Toggle()
 end
 
 -- Shopping's Buy action is itself the user's purchase click. A list given
--- here (from a material picked in Shopping) replaces the current one. The
+-- here (from a material picked in Shopping) replaces the current one.
+-- shownItemID: the material the button named; no other one is bought.
+-- shownQuantity: how many it named; a vendor purchase stops there. The
 -- window opens after the purchase call; see RedrawAfterPurchaseCall.
-function QuickBuy.Buy(list)
+function QuickBuy.Buy(list, shownItemID, shownQuantity)
     QuickBuy.Init()
     RedrawAfterPurchaseCall(function()
         if list then QuickBuy.SetList(list) end
         local context = QuickBuy.GetContext()
-        if context == "vendor" then controller:ClickVendor()
-        elseif context == "auction" then controller:Click() end
+        if context == "vendor" then controller:ClickVendor(shownItemID, shownQuantity)
+        elseif context == "auction" then controller:Click(shownItemID) end
     end)
     QuickBuy.Show()
 end
@@ -888,6 +996,24 @@ end
 
 function QuickBuy.OnPurchaseSucceeded()
     if controller then controller:OnPurchaseSucceeded() end
+end
+
+-- The item and quantity whose answer Quick Buy is waiting for, if any.
+function QuickBuy.GetPurchaseInProgress()
+    local state = controller and controller.state
+    if state and state.phase == "purchasing" and state.pendingEntry then
+        return state.pendingItemID, state.pendingQty
+    end
+end
+
+-- An unconfirmed purchase was confirmed after all, collected, or its hold cleared: a
+-- warning about it no longer holds.
+function QuickBuy.DropConfirmationWarning(itemID)
+    local warning = controller and controller.noConfirmation
+    if warning and warning.itemID == itemID and controller.state.lastError == warning.message then
+        controller.state.lastError = nil
+        RefreshWindow()
+    end
 end
 
 function QuickBuy.OnPurchaseFailed()

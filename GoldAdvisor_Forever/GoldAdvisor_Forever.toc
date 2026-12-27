@@ -2,7 +2,7 @@
 ## Title: Gold Advisor Forever
 ## Category: Professions
 ## Notes: Compare WoW: Forever crafting profits with live Auction House prices.
-## Version: 0.1.15-alpha
+## Version: 0.2.1-beta
 ## Author: Celaida
 ## SavedVariables: GoldAdvisorForeverDB
 ## DefaultState: enabled
@@ -13,6 +13,7 @@ Data\WorkbookGenerated.lua
 Data\CommodityManifest.lua
 Data\ItemRanks.lua
 Data\VendorPricesGenerated.lua
+Data\DisenchantGenerated.lua
 Constants.lua
 CommodityCatalog.lua
 StrategyModel.lua
@@ -31,6 +32,7 @@ Log.lua
 ItemInfoCache.lua
 Core.lua
 Market.lua
+Disenchant.lua
 Legacy.lua
 Leveling.lua
 WorldCapture.lua
@@ -52,6 +54,7 @@ PricingVerticalIntegration.lua
 CooldownTracker.lua
 Pricing.lua
 PricingFacade.lua
+PriceHistory.lua
 AuctionHouseResults.lua
 AuctionHouseQuery.lua
 AuctionHouseScan.lua
@@ -61,6 +64,10 @@ Data\RecipesGenerated.lua
 Data\RecipesBoE.lua
 Data\LevelingData.lua
 Data\GatheringData.lua
+Data\FarmSpots.lua
+Data\CratesGenerated.lua
+Data\WritsGenerated.lua
+Data\CampGenerated.lua
 CraftPlanModel.lua
 CraftPlan.lua
 CraftPlanTypes.lua
@@ -70,23 +77,44 @@ CraftPlanBudget.lua
 CraftHistory.lua
 CraftHistoryAnalysis.lua
 PostingModel.lua
+Gear.lua
 Posting.lua
 PostingMail.lua
 HistoryCapture.lua
 Stock.lua
+OtherCharacters.lua
+AltMail.lua
+Restock.lua
+Demand.lua
+BatchInfo.lua
+ItemCost.lua
+Crates.lua
+Writs.lua
+Camp.lua
+Today.lua
+RecipesToLearn.lua
 Diagnostics.lua
 ForeverCheck.lua
 UI\DebugLog.lua
 TSMSaleRate.lua
 UI\MainWindowCommon.lua
 UI\SettingsLayout.lua
+UI\InputPopup.lua
+UI\StepCard.lua
 UI\ManualPrice.lua
 Settings.lua
-UI\VIBreakdownPlan.lua
 UI\CraftPlanWindow.lua
 UI\PostingWindow.lua
 UI\HistoryWindow.lua
-UI\VIBreakdownWindow.lua
+UI\TodayWindow.lua
+UI\ListPage.lua
+UI\CrateWindow.lua
+UI\WritWindow.lua
+UI\RecipesToLearnWindow.lua
+UI\CampWindow.lua
+UI\AltMailWindow.lua
+UI\DisenchantWindow.lua
+UI\ItemTooltip.lua
 UI\CooldownTrackerWindow.lua
 UI\LevelingWindow.lua
 UI\MainWindowDetail.lua
@@ -95,5 +123,4 @@ UI\MainWindowCenter.lua
 UI\MainWindowShopping.lua
 UI\MainWindowWorkspace.lua
 UI\MainWindow.lua
-UI\StrategyDetail.lua
 API.lua

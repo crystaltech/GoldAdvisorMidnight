@@ -26,7 +26,7 @@ function Plan.PrepareRecipeType(node)
             end
         end
         if not target or not schematic or target.quantity ~= schematic.quantityMax then
-            return false, L("WF_SALVAGE_SELECT_INPUT", "Open this salvage recipe and select a valid input in Details before queuing.")
+            return false, L("WF_SALVAGE_SELECT_INPUT", "Open this salvage recipe and select a valid input before queuing.")
         end
         node.craftType, node.targetItemID, node.targetQuantity = "salvage", target.itemID, target.quantity
     elseif info.isEnchantingRecipe then

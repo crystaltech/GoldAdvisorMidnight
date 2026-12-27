@@ -22,14 +22,17 @@ function Budget.GetReservePercent()
 end
 
 -- Same price the Shopping rows and Quick Buy use: the cheaper of vendor and
--- the Auction House fill for that quantity. Unpriced items are counted so the
--- warning can say the total may be higher.
+-- the Auction House fill for that quantity. When too few are listed, or that scan is
+-- old, the price is the one profit counts on for that quantity (saved depth, dearer
+-- listings included).
+-- Unpriced items are counted so the warning can say the total may be higher.
 function Budget.PriceBuys(buys)
     local total, unpriced = 0, 0
     for _, buy in ipairs(buys or {}) do
-        local _, unitPrice = GAM.VendorPrices.ResolvePurchase(buy.itemID, buy.quantity)
+        local _, unitPrice, _, vendorTotal = GAM.VendorPrices.ResolvePurchase(buy.itemID, buy.quantity)
+        unitPrice = tonumber(unitPrice) or GAM.Pricing.GetMarketPrice(buy.itemID, nil, buy.quantity)
         if unitPrice and unitPrice > 0 then
-            total = total + unitPrice * buy.quantity
+            total = total + (vendorTotal or unitPrice * buy.quantity)
         else
             unpriced = unpriced + 1
         end

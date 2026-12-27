@@ -7,8 +7,18 @@ local ADDON_NAME, GAM = ...
 local Model = {}
 GAM.PostingModel = Model
 
+-- Forever's auction lengths in hours, in the order Blizzard's API numbers them
+-- (Midnight's are 12, 24 and 48).
+Model.DURATION_HOURS = { 2, 8, 24 }
+
+function Model.DurationIndex(hours)
+    for index, value in ipairs(Model.DURATION_HOURS) do
+        if value == hours then return index end
+    end
+end
+
 Model.DEFAULTS = {
-    duration = 12,          -- hours: 12, 24 or 48
+    duration = 2,           -- hours: one of DURATION_HOURS
     startQty = "rec",       -- "rec" (TSM sold/day x duration) or "all"
     skipBelow = true,       -- rows below break-even start unticked
     marginWarn = 0.20,      -- amber warning under break-even + 20%
@@ -36,7 +46,7 @@ function Model.Options(saved)
     for key, value in pairs(type(saved) == "table" and saved or {}) do
         if out[key] ~= nil and type(value) == type(out[key]) then out[key] = value end
     end
-    if out.duration ~= 12 and out.duration ~= 24 and out.duration ~= 48 then out.duration = 12 end
+    if not Model.DurationIndex(out.duration) then out.duration = Model.DEFAULTS.duration end
     return out
 end
 
@@ -47,10 +57,48 @@ local function OthersIn(row)
     return math.max(0, (row.quantity or 0) - (tonumber(row.numMine) or 0))
 end
 
+-- Likely bait: a few units far below the next price, listed to make other
+-- sellers match them. Only when plenty is listed near that next price, so one
+-- expensive listing never makes the cheap ones look wrong. Where less is listed,
+-- the item's usual price (PriceHistory, optional) decides instead: the cheap ones
+-- are far below it, the next price is not far from it and has at least as many units.
+-- Returns { units, price (the lowest), nextPrice } or nil.
+Model.BAIT_MAX_UNITS = 20      -- more units than this are a real price
+Model.BAIT_DISCOUNT = 0.20     -- at least this far below the next price
+Model.BAIT_MARKET_UNITS = 20   -- units needed near the next price...
+Model.BAIT_MARKET_RATIO = 3    -- ...and at least this many times the cheap ones
+Model.BAIT_MARKET_SPREAD = 0.25 -- "near": up to this far above the next price
+Model.BAIT_USUAL_DISCOUNT = 0.30 -- at least this far below the usual price
+Model.BAIT_USUAL_SPREAD = 0.25   -- the next price is at most this far from the usual one
+local function NearUsual(price, usual)
+    return math.abs(price - usual) <= usual * Model.BAIT_USUAL_SPREAD
+end
+function Model.FindBait(tiers, usual)
+    local bait, cheapUnits = nil, 0
+    for index = 2, #tiers do
+        cheapUnits = cheapUnits + tiers[index - 1].qty
+        if cheapUnits > Model.BAIT_MAX_UNITS then break end
+        local nextPrice = tiers[index].price
+        if tiers[index - 1].price <= nextPrice * (1 - Model.BAIT_DISCOUNT) then
+            local marketUnits = 0
+            for above = index, #tiers do
+                if tiers[above].price > nextPrice * (1 + Model.BAIT_MARKET_SPREAD) then break end
+                marketUnits = marketUnits + tiers[above].qty
+            end
+            local belowUsual = usual and tiers[index - 1].price <= usual * (1 - Model.BAIT_USUAL_DISCOUNT)
+                and NearUsual(nextPrice, usual) and marketUnits >= cheapUnits
+            if belowUsual or marketUnits >= math.max(Model.BAIT_MARKET_UNITS, cheapUnits * Model.BAIT_MARKET_RATIO) then
+                bait = { units = cheapUnits, price = tiers[1].price, nextPrice = nextPrice }
+            end
+        end
+    end
+    return bait
+end
+
 -- Other sellers' listings grouped into ascending price tiers. The player's
 -- own units are left out (you never compete with yourself), and so are
--- listings about to expire.
-function Model.Tiers(prices)
+-- listings about to expire. tiers.bait: see FindBait.
+function Model.Tiers(prices, usual)
     local byPrice, tiers = {}, {}
     for _, row in ipairs(prices or {}) do
         local price, qty = tonumber(row.unitPrice), OthersIn(row)
@@ -64,14 +112,16 @@ function Model.Tiers(prices)
         end
     end
     table.sort(tiers, function(a, b) return a.price < b.price end)
+    tiers.bait = Model.FindBait(tiers, usual)
     return tiers
 end
 
--- Match the lowest listing; never undercut. With no competition, the higher
+-- Match the lowest listing that is not bait; never undercut it. With no competition, the higher
 -- of the last known market price and break-even plus the warning margin.
 -- Forever's Auction House prices in single copper: always whole copper, rounded
 -- up so it stays at or above both.
 function Model.StartPrice(tiers, breakEven, market, opts)
+    if tiers and tiers.bait then return tiers.bait.nextPrice end
     if tiers and tiers[1] then return tiers[1].price end
     local floor = breakEven and breakEven * (1 + opts.marginWarn) or 0
     local price = math.ceil(math.max(tonumber(market) or 0, floor))
@@ -115,13 +165,14 @@ end
 -- A longer auction length to suggest when auctions keep expiring while the
 -- player is away: their usual time between Auction House visits is longer
 -- than the auctions last. visits: { s, e } oldest first; expires: expiries
--- in the last 14 days. Returns the hours to suggest (24 or 48) and the
+-- in the last 14 days. Returns the hours to suggest (8 or 24) and the
 -- usual gap in hours, or nil.
 Model.SUGGEST_MIN_EXPIRES = 3
 Model.SUGGEST_MIN_GAPS = 3
 function Model.SuggestDuration(visits, expires, current)
-    current = current or 12
-    if (expires or 0) < Model.SUGGEST_MIN_EXPIRES or current >= 48 then return nil end
+    current = current or Model.DEFAULTS.duration
+    local longest = Model.DURATION_HOURS[#Model.DURATION_HOURS]
+    if (expires or 0) < Model.SUGGEST_MIN_EXPIRES or current >= longest then return nil end
     local gaps = {}
     for i = 2, #(visits or {}) do
         local gap = (visits[i].s or 0) - (visits[i - 1].e or 0)
@@ -131,9 +182,10 @@ function Model.SuggestDuration(visits, expires, current)
     table.sort(gaps)
     local usual = gaps[math.ceil(#gaps / 2)]
     if usual <= current then return nil end
-    local suggest = usual <= 24 and 24 or 48
-    if suggest <= current then return nil end
-    return suggest, usual
+    for _, hours in ipairs(Model.DURATION_HOURS) do
+        if hours > current and usual <= hours then return hours, usual end
+    end
+    return longest, usual
 end
 
 function Model.Profit(price, breakEven, qty, opts)
@@ -163,18 +215,35 @@ function Model.Streaky(row, opts)
         or (opts.maxExpires > 0 and (row.recentExpires or 0) >= opts.maxExpires)
 end
 
+-- What a vendor pays for one, when that beats posting at the row's price; else nil.
+function Model.VendorPaysMore(row, opts)
+    return GAM.VendorPrices.PaysMore(row.itemID, row.price, opts.ahCut)
+end
+
 function Model.DefaultTick(row, opts)
     if row.bags <= 0 or not row.price then return false end
     if opts.skipBelow and row.breakEven and row.price < row.breakEven then return false end
-    if row.covered then return false end
+    if row.covered or row.tiers.bait or Model.VendorPaysMore(row, opts) then return false end
     return not Model.Streaky(row, opts)
+end
+
+-- A gear suffix with a listing or two at several times the cheapest suffix's price
+-- (cheapest): what others ask, not a price known to sell.
+Model.VERSION_HIGH_RATIO = 3
+Model.VERSION_FEW_UNITS = 3
+function Model.VersionHigh(tiers, cheapest)
+    if not (tiers[1] and cheapest) or tiers[1].price < cheapest * Model.VERSION_HIGH_RATIO then return false end
+    local units = 0
+    for _, tier in ipairs(tiers) do units = units + tier.qty end
+    return units < Model.VERSION_FEW_UNITS
 end
 
 -- The flags behind the status dot and its tooltip.
 function Model.Flags(row, opts)
     local flags = {}
     local tiers = row.tiers or {}
-    flags.noCompetition = tiers[1] == nil
+    flags.versionUnpriced, flags.versionHigh = row.versionUnpriced or false, row.versionHigh or false
+    flags.noCompetition = tiers[1] == nil and not flags.versionUnpriced
     flags.below = row.breakEven ~= nil and row.price ~= nil and row.price < row.breakEven
     flags.lowMargin = not flags.below and row.breakEven ~= nil and row.price ~= nil
         and row.price < row.breakEven * (1 + opts.marginWarn)
@@ -183,7 +252,9 @@ function Model.Flags(row, opts)
     flags.streak = Model.Streaky(row, opts)
     flags.covered = row.covered or false
     flags.unreliable = row.unreliable or false
+    flags.bait = tiers.bait ~= nil
     flags.noPrice = row.price == nil
+    flags.vendor = Model.VendorPaysMore(row, opts)
     return flags
 end
 
@@ -196,7 +267,8 @@ function Model.Status(row, opts)
     local flags = Model.Flags(row, opts)
     if flags.noPrice then return "noprice" end
     if flags.below then return "bad" end
-    if flags.streak or flags.thin or flags.lowMargin or flags.noCompetition or flags.covered or flags.unreliable then return "warn" end
+    if flags.streak or flags.thin or flags.lowMargin or flags.noCompetition or flags.covered or flags.unreliable or flags.bait or flags.vendor
+        or flags.versionUnpriced or flags.versionHigh then return "warn" end
     return "ok"
 end
 
@@ -238,7 +310,8 @@ function Model.UnitsAhead(prices, price, baseline)
     return ahead, reached
 end
 
--- Own auctions. auction: price, qty, lowest (other sellers' lowest price),
+-- Own auctions. auction: price, qty, lowest (other sellers' lowest price, past
+-- any bait below this auction), bait (that bait, or nil),
 -- alone (a fresh scan found no other seller), postedAfter (a same-price
 -- listing newer than mine), breakEven, deposit (paid), cancelCost (Blizzard's).
 -- "unknown" | "top" | "higher" | "matched" | "under" | "leave"
@@ -250,7 +323,8 @@ function Model.AuctionState(auction, opts)
     local matched = not undercut and lowest == auction.price and auction.postedAfter and opts.matchedIsUndercut
     if not undercut and not matched then
         -- First in line, but the next seller is well above: room to repost higher.
-        if lowest > auction.price * (1 + opts.repostHigherPct) then return "higher" end
+        -- Not on the guess that what is cheaper is bait: a cancel costs a deposit.
+        if not auction.bait and lowest > auction.price * (1 + opts.repostHigherPct) then return "higher" end
         return "top"
     end
     if auction.breakEven and lowest < auction.breakEven then return "leave" end

@@ -8,10 +8,6 @@ GAM.UI = GAM.UI or {}
 local Detail = {}
 GAM.UI.MainWindowDetail = Detail
 local Common = GAM.UI.MainWindowCommon
-local VIBreakdownWindow = GAM.UI.VIBreakdownWindow
-
-Detail.ShowBreakdownWindow = VIBreakdownWindow.Show
-Detail.HideBreakdownWindow = VIBreakdownWindow.Hide
 
 local DEFAULT_GOLD = { 1.0, 0.82, 0.0 }
 local DEFAULT_RULE = { 0.7, 0.57, 0.0, 0.7 }
@@ -159,6 +155,37 @@ local function UpdateBodyAnchor(rpDetail)
     rpDetail.bodyRoot:SetPoint("TOPRIGHT", rpDetail.content, "TOPRIGHT", 0, bodyY)
 end
 
+-- How many crafts the Queue button adds: what the shown estimate is for, as
+-- Pricing.BuildCraftPlanSnapshot counts it. nil without an estimate.
+local function QueueCrafts(rpDetail)
+    local crafts = math.floor(tonumber(rpDetail.detailProjection and rpDetail.detailProjection.crafts) or 0)
+    return crafts >= 1 and crafts or nil
+end
+
+-- Offers Today's count above the Queue button while that button would add another.
+local function RefreshSuggestion(rpDetail)
+    local notice, useButton = rpDetail.queueNotice, rpDetail.btnUseSuggested
+    local crafts, suggested = QueueCrafts(rpDetail), rpDetail.suggestedCrafts
+    local offer = crafts ~= nil and suggested ~= nil and crafts ~= suggested
+    if offer then
+        notice:SetText(string.format(GAM.L["UI_TODAY_SUGGESTS"], Common.CraftCount(suggested), Common.CraftCount(crafts)))
+        notice:SetTextColor(unpack(Common.ThemeColor("body")))
+        useButton:SetText(string.format(GAM.L["UI_USE_SUGGESTED"], suggested))
+    end
+    if offer == useButton:IsShown() then return end
+    useButton:SetShown(offer)
+    notice:SetShown(offer)
+    notice:SetPoint("RIGHT", offer and useButton or rpDetail.root, offer and "LEFT" or "RIGHT", offer and -6 or -rpDetail.padding, 0)
+    if rpDetail.layoutQueueNotice then rpDetail.layoutQueueNotice() end
+end
+
+-- crafts: the count another tab suggests for the strategy shown, or nil. It
+-- changes nothing until the player takes it.
+function Detail.Suggest(rpDetail, crafts)
+    rpDetail.suggestedCrafts = crafts
+    RefreshSuggestion(rpDetail)
+end
+
 function Detail.Hide(args)
     local rpDetail = args.rpDetail or {}
     local placeholder = GetPlaceholder(args)
@@ -188,13 +215,9 @@ function Detail.Hide(args)
     if args.selectedCraftSimBtn then
         args.selectedCraftSimBtn:Disable()
     end
-    if args.selectedVIBreakdownBtn then
-        args.selectedVIBreakdownBtn:Disable()
-    end
     if args.selectedShoppingBtn then
         args.selectedShoppingBtn:Disable()
     end
-    VIBreakdownWindow.Hide()
     if args.onAfterHide then
         args.onAfterHide()
     end
@@ -211,6 +234,7 @@ function Detail.Render(args)
     local selectionChanged = not rpDetail.currentStrat or rpDetail.currentStrat.id ~= strat.id
         or rpDetail.currentPatch ~= patchTag
     if selectionChanged and rpDetail.queueNotice then
+        Detail.Suggest(rpDetail, nil)
         rpDetail.queueNotice:Hide()
         if rpDetail.layoutQueueNotice then rpDetail.layoutQueueNotice() end
     end
@@ -274,6 +298,12 @@ function Detail.Render(args)
         if stale then lines[#lines + 1] = "|cffff5555" .. stale .. "|r" end
         local thin = model and model.GetThinMarketNotice and model.GetThinMarketNotice(projection)
         if thin then lines[#lines + 1] = "|cffffaa33" .. thin .. "|r" end
+        local learnedBy = model and model.GetLearnedByNotice(strat)
+        if learnedBy then lines[#lines + 1] = "|cff8cccff" .. learnedBy .. "|r" end
+        local disenchant = model and model.GetDisenchantNotice(projection)
+        if disenchant then lines[#lines + 1] = "|cffc9a0ff" .. disenchant .. "|r" end
+        local suffixes = model and model.GetSuffixNotice(projection, formatPrice)
+        if suffixes then lines[#lines + 1] = "|cff8cccff" .. suffixes .. "|r" end
         if #lines > 0 then
             rpDetail.notesFS:SetText(table.concat(lines, "\n"))
             rpDetail.notesFS:Show()
@@ -300,6 +330,18 @@ function Detail.Render(args)
     end
     rpDetail.metRevenueFS:SetText(
         projection.revenue and formatPrice(projection.revenue) or dash)
+    local whereToSell
+    whereToSell, rpDetail.whereToSellTooltip = GAM.UI.StrategyDetailModel.GetWhereToSell(projection, formatPrice)
+    rpDetail.metWhereToSellFS:SetText(whereToSell or dash)
+    local pastPrices
+    pastPrices, rpDetail.pastPricesTooltip = GAM.UI.StrategyDetailModel.GetPastPrices(projection, formatPrice)
+    rpDetail.metPastPricesFS:SetText(pastPrices or dash)
+    local demand
+    demand, rpDetail.demandTooltip = GAM.UI.StrategyDetailModel.GetDemand(projection)
+    rpDetail.metDemandFS:SetText(demand or dash)
+    local queueCrafts = QueueCrafts(rpDetail)
+    rpDetail.metProfitFS._gamLabelFS:SetText(queueCrafts
+        and string.format(GAM.L["UI_PROFIT_FOR"], Common.CraftCount(queueCrafts)) or GAM.L["UI_PROFIT_ESTIMATE"])
     if projection.profit then
         local color = projection.profit >= 0 and "|cff55ff55" or "|cffff5555"
         rpDetail.metProfitFS:SetText(color .. formatPrice(projection.profit) .. "|r")
@@ -402,10 +444,12 @@ function Detail.Render(args)
             )
             row._metricTooltip = {
                 kind = "output",
+                itemID = outputItem.itemID,
                 unitPrice = outputItem.unitPrice,
                 expectedQty = outputItem.expectedQty,
                 expectedQtyRaw = outputItem.expectedQtyRaw,
                 netRevenue = outputItem.netRevenue,
+                vendorPrice = outputItem.vendorPrice,
             }
             row:Show()
         else
@@ -433,9 +477,6 @@ function Detail.Render(args)
 
     rpDetail.currentStrat = strat
     rpDetail.currentPatch = patchTag
-    if args.refreshCompactButtonEnabledState then
-        args.refreshCompactButtonEnabledState()
-    end
     if rpDetail.btnScanStrat then
         local showScan = true
         rpDetail.btnScanStrat:SetShown(showScan)
@@ -448,14 +489,10 @@ function Detail.Render(args)
         end
     end
     if rpDetail.btnVIBreakdown then
+        rpDetail.btnVIBreakdown:SetText(queueCrafts and Common.QueueLabel(queueCrafts) or GAM.L["WF_ADD_QUEUE"])
         rpDetail.btnVIBreakdown:Show()
         rpDetail.btnVIBreakdown:Enable()
         rpDetail.btnVIBreakdown:SetAlpha(1)
-    end
-    if rpDetail.btnShop then
-        rpDetail.btnShop:Show()
-        rpDetail.btnShop:Enable()
-        rpDetail.btnShop:SetAlpha(1)
     end
     if args.selectedScanBtn then
         args.selectedScanBtn:Enable()
@@ -466,9 +503,6 @@ function Detail.Render(args)
     if args.selectedCraftSimBtn then
         local bridge = GAM.CraftSimBridge
         args.selectedCraftSimBtn:SetEnabled(bridge and bridge.CanPushPrices and bridge.CanPushPrices() or false)
-    end
-    if args.selectedVIBreakdownBtn then
-        args.selectedVIBreakdownBtn:Enable()
     end
     if args.selectedShoppingBtn then
         local api = Auctionator and Auctionator.API and Auctionator.API.v1
@@ -498,6 +532,7 @@ function Detail.Render(args)
     end
     if selectionChanged and rpDetail.viewport then rpDetail.viewport:SetVerticalScroll(0) end
     rpDetail.root:Show()
+    RefreshSuggestion(rpDetail)
     if rpDetail.reflow then rpDetail.reflow() end
     if args.onAfterRender then
         args.onAfterRender(strat, patchTag, args.canonicalResult, reagentMetrics, outputItems)
@@ -534,10 +569,6 @@ function Detail.Build(args)
     local onScanSelected = args.onScanSelected or Noop
     local onOpenRecipe = args.onOpenRecipe or Noop
     local onPushCraftSim = args.onPushCraftSim or Noop
-    local onToggleShopping = args.onToggleShopping or Noop
-    local onQuickBuy = args.onQuickBuy or Noop
-    local onShowBreakdown = args.onShowBreakdown or Noop
-    local onCloseDetail = args.onCloseDetail or Noop
     local styleButton = args.styleButton
         or (GAM.UI.MainWindowCommon and GAM.UI.MainWindowCommon.StyleComfortableButton)
         or Noop
@@ -554,11 +585,7 @@ function Detail.Build(args)
     root:SetClipsChildren(true)
     root:Hide()
     rpDetail.root = root
-
-    local closeButton = CreateFrame("Button", nil, root, "UIPanelCloseButton")
-    closeButton:SetPoint("TOPRIGHT", root, "TOPRIGHT", -2, -2)
-    closeButton:SetScript("OnClick", onCloseDetail)
-    rpDetail.closeButton = closeButton
+    rpDetail.padding = padding
 
     local titleFS = root:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     titleFS:SetPoint("TOP", root, "TOP", 0, -12)
@@ -726,7 +753,7 @@ function Detail.Build(args)
     -- Decision first: expected return, then material commitment, then setup.
     local yProfit = y
     rpDetail.metProfitFS, y = MakeMetricRow(
-        layoutMode == "comfortable" and "Estimated profit:" or (L and L["LBL_PROFIT"] or "Profit:"), y)
+        GAM.L["UI_PROFIT_ESTIMATE"], y)
     applyFontSize(rpDetail.metProfitFS, 12)
     MakeMetricTooltip(yProfit, "Estimated profit",
         "Expected net revenue minus material value for the configured starting crafts.")
@@ -761,6 +788,20 @@ function Detail.Build(args)
 
     rpDetail.metRevenueFS, y = MakeMetricRow(
         layoutMode == "comfortable" and "Net revenue:" or (L and L["LBL_REVENUE"] or "Revenue:"), y)
+
+    local yWhereToSell = y
+    rpDetail.metWhereToSellFS, y = MakeMetricRow(L["LBL_SELL_AT"], y)
+    MakeMetricTooltip(yWhereToSell, "TT_SELL_AT_TITLE", "TT_SELL_AT_BODY",
+        function() return rpDetail.whereToSellTooltip end)
+
+    local yPastPrices = y
+    rpDetail.metPastPricesFS, y = MakeMetricRow(L["LBL_PAST_PRICES"], y)
+    MakeMetricTooltip(yPastPrices, "TT_PAST_PRICES_TITLE", "TT_PAST_PRICES_BODY",
+        function() return rpDetail.pastPricesTooltip end)
+
+    local yDemand = y
+    rpDetail.metDemandFS, y = MakeMetricRow(L["LBL_DEMAND"], y)
+    MakeMetricTooltip(yDemand, "DM_TIP_TITLE", "DM_NONE", function() return rpDetail.demandTooltip end)
 
     MakeRule(y, 0.4)
     y = y - 4
@@ -1160,44 +1201,36 @@ function Detail.Build(args)
     queueNotice:SetWordWrap(true)
     queueNotice:Hide()
     rpDetail.queueNotice = queueNotice
+    local btnUseSuggested = CreateFrame("Button", nil, root, "UIPanelButtonTemplate")
+    btnUseSuggested:SetSize(72, 22)
+    btnUseSuggested:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", -padding, 47)
+    btnUseSuggested:SetScript("OnClick", function()
+        craftsEB:ClearFocus()   -- a count half typed gives way to this one
+        onCommitCrafts(rpDetail.suggestedCrafts)
+    end)
+    btnUseSuggested:Hide()
+    rpDetail.btnUseSuggested = btnUseSuggested
+    -- The suggestion can be queued or change on Today; View brings the current one.
+    root:HookScript("OnHide", function() Detail.Suggest(rpDetail, nil) end)
     btnVIBreakdown:SetScript("OnClick", function()
         if GAM.UI.CraftPlanWindow and rpDetail.currentStrat then
             local ok, result = GAM.UI.CraftPlanWindow.Add(rpDetail.currentStrat, rpDetail.currentPatch)
             local count = type(result) == "table" and result.target
-            queueNotice:SetText(ok and string.format(GAM.L and GAM.L["WF_QUEUE_ADDED"] or "Queued %d crafts. Add again queues another batch.", count or 0)
+            Detail.Suggest(rpDetail, nil)   -- the player chose a count
+            queueNotice:SetText(ok and string.format(GAM.L and GAM.L["WF_QUEUE_ADDED"] or "Queued %d crafts. Next: the Shopping tab. Add again to queue another batch.", count or 0)
                 or tostring(result or (GAM.L and GAM.L["WF_FINISH_QUANTITY_EDIT"] or "Finish editing the current queue quantity first.")))
             queueNotice:SetTextColor(ok and 0.5 or 1, ok and 1 or 0.65, 0.4)
             queueNotice:Show()
             if rpDetail.layoutQueueNotice then rpDetail.layoutQueueNotice() end
-        else onShowBreakdown() end
+        end
     end)
     attachButtonTooltip(
         btnVIBreakdown,
-        (GAM.L and GAM.L["WF_ADD_QUEUE_TITLE"] or "Add to Craft Queue"),
+        (GAM.L and GAM.L["WF_ADD_QUEUE_TITLE"] or "Add to Queue"),
         (GAM.L and GAM.L["WF_ADD_QUEUE_TIP"] or "Queue this strategy's crafts and exact materials. Add more strategies to combine shopping and crafting steps.")
     )
     btnVIBreakdown:Hide()
     rpDetail.btnVIBreakdown = btnVIBreakdown
-
-    local btnShop = MakeDetailButton((L and L["BTN_SHOPPING_SHORT"]) or (GAM.L and GAM.L["WF_SHOPPING"] or "Shopping"), 80, 0, buttonY0)
-    btnShop:SetScript("OnClick", function()
-        if IsShiftKeyDown and IsShiftKeyDown() then
-            onQuickBuy()
-        else
-            onToggleShopping()
-        end
-    end)
-    local shoppingTooltipBody = (L and L["TT_SHOPPING_BODY"])
-        or "Create a shopping list for the materials you still need."
-    if args.workspaceTabs then shoppingTooltipBody = (GAM.L and GAM.L["WF_SHOPPING_QUEUE_TIP"] or "View combined material shortages for the Craft Queue.") end
-    shoppingTooltipBody = shoppingTooltipBody
-        .. "\n" .. (GAM.L and GAM.L["WF_QUICK_BUY_SHORTCUT"] or "Shift-click to open Quick Buy for the current list.")
-    attachButtonTooltip(
-        btnShop,
-        args.workspaceTabs and (GAM.L and GAM.L["WF_SHOPPING"] or "Shopping") or ((L and L["TT_SHOPPING_TITLE"]) or "Auctionator Shopping List"),
-        shoppingTooltipBody
-    )
-    rpDetail.btnShop = btnShop
 
     local btnOpenRecipe = CreateFrame("Button", nil, root, "UIPanelButtonTemplate")
     btnOpenRecipe:SetSize(104, 22)
@@ -1216,19 +1249,17 @@ function Detail.Build(args)
     if layoutMode == "comfortable" then
         styleButton(btnScanStrat, false)
         styleButton(btnCraftSim, false)
-        styleButton(btnVIBreakdown, false)
-        styleButton(btnShop, false)
-        styleButton(btnOpenRecipe, true)
+        styleButton(btnVIBreakdown, true)
+        styleButton(btnUseSuggested, false)
+        styleButton(btnOpenRecipe, false)
     end
 
-    -- Keep the detail footer focused on the selected strategy's immediate
-    -- workflow: price it, inspect the VI chain, shop, then refresh its recipe.
-    btnScanStrat:ClearAllPoints()
-    btnScanStrat:SetPoint("BOTTOMLEFT", root, "BOTTOMLEFT", padding, buttonY0)
+    -- What updates the estimate is on the left; the next step, Add to Queue, on
+    -- the right where every tab has its main button.
+    btnOpenRecipe:ClearAllPoints()
+    btnOpenRecipe:SetPoint("LEFT", btnScanStrat, "RIGHT", 6, 0)
     btnVIBreakdown:ClearAllPoints()
-    btnVIBreakdown:SetPoint("LEFT", btnScanStrat, "RIGHT", 4, 0)
-    btnShop:ClearAllPoints()
-    btnShop:SetPoint("LEFT", btnVIBreakdown, "RIGHT", 4, 0)
+    btnVIBreakdown:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", -padding, buttonY0)
 
     if layoutMode == "comfortable" then
         local diagnostics = {
@@ -1239,7 +1270,7 @@ function Detail.Build(args)
         }
         local btnInfo = CreateFrame("Button", nil, root, "UIPanelButtonTemplate")
         btnInfo:SetSize(72, 22)
-        btnInfo:SetPoint("RIGHT", btnOpenRecipe, "LEFT", -6, 0)
+        btnInfo:SetPoint("RIGHT", btnVIBreakdown, "LEFT", -6, 0)
         rpDetail.infoExpanded = rpDetail.infoExpanded and true or false
 
         local function RefreshInfoDisclosure()
@@ -1396,16 +1427,11 @@ function Detail.Build(args)
         root:HookScript("OnSizeChanged", function() rpDetail.reflow() end)
         btnScanStrat:ClearAllPoints()
         btnScanStrat:SetPoint("BOTTOMLEFT", root, "BOTTOMLEFT", padding, 12)
-        btnScanStrat:SetSize(90, 28)
-        btnVIBreakdown:SetSize(94, 28)
-        btnShop:SetSize(70, 28)
+        btnScanStrat:SetSize(104, 28)
+        btnOpenRecipe:SetSize(104, 28)
+        btnVIBreakdown:SetSize(130, 28)
         btnVIBreakdown:ClearAllPoints()
-        btnVIBreakdown:SetPoint("LEFT", btnScanStrat, "RIGHT", 6, 0)
-        btnShop:ClearAllPoints()
-        btnShop:SetPoint("LEFT", btnVIBreakdown, "RIGHT", 6, 0)
-        btnOpenRecipe:SetSize(130, 28)
-        btnOpenRecipe:ClearAllPoints()
-        btnOpenRecipe:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", -padding, 12)
+        btnVIBreakdown:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", -padding, 12)
         rpDetail.reflow()
     end
 

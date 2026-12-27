@@ -750,7 +750,7 @@ local RECIPE_FAILURE_KEYS = {
     ["profession-nodes-not-visible"] = { "ERR_RECIPE_WINDOW_LOADING", "The profession window did not finish loading. Open it once, then click Refresh Recipe again." },
     ["open-recipe-not-visible"] = { "ERR_RECIPE_NOT_SHOWN", "The recipe was not shown in time. Click Refresh Recipe again." },
     ["no-open-native-recipe"] = { "ERR_RECIPE_NOT_SHOWN", "The recipe was not shown in time. Click Refresh Recipe again." },
-    ["temporary-buff-active"] = { "ERR_TEMP_BUFF_ACTIVE", "Shattered Essence is raising your stats for a few minutes, so GAM won't save them. Try again when it ends." },
+    ["temporary-buff-active"] = { "ERR_TEMP_BUFF_ACTIVE", "Shattered Essence is raising your stats for a few minutes, so GAF won't save them. Try again when it ends." },
     ["open-recipe-mismatch"] = { "ERR_RECIPE_MISMATCH", "A different recipe stayed open. Select this recipe in the profession window, then click Refresh Recipe." },
 }
 
@@ -769,12 +769,12 @@ function Common.PushPricesToCraftSim(strat, patchTag, canonicalResult)
     local L = GAM.L or {}
     local pushed, err = GAM.CraftSimBridge.PushStratPrices(strat, patchTag, canonicalResult)
     if err then
-        print("|cffff8800[GAM]|r " .. string.format(
+        print("|cffff8800[GAF]|r " .. string.format(
             L["MSG_CRAFTSIM_PUSH_FAILED"] or "CraftSim push failed: %s", tostring(err)))
     elseif (pushed or 0) == 0 then
-        print("|cffff8800[GAM]|r " .. (L["MSG_NO_PRICES_TO_PUSH"] or "No prices to push - scan items first."))
+        print("|cffff8800[GAF]|r " .. (L["MSG_NO_PRICES_TO_PUSH"] or "No prices to push - scan items first."))
     else
-        print("|cffff8800[GAM]|r " .. string.format(
+        print("|cffff8800[GAF]|r " .. string.format(
             L["MSG_PRICES_PUSHED"] or "Pushed %d price(s) to CraftSim.", pushed))
     end
 end
@@ -1103,8 +1103,27 @@ local function AddThousandsSeparators(text)
     return sign .. digits:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "") .. (frac or "")
 end
 
+function Common.CraftCount(crafts)
+    return crafts == 1 and GAM.L["HT_CRAFTS_ONE"] or string.format(GAM.L["HT_CRAFTS_MANY"], crafts)
+end
+
+-- The label of a button that queues this many crafts.
+function Common.QueueLabel(crafts)
+    return crafts == 1 and GAM.L["TD_QUEUE_ONE"] or string.format(GAM.L["HT_QUEUE_CRAFTS"], crafts)
+end
+
 -- Material and output quantities: "1,234" when within 0.05 of a whole
 -- number, otherwise up to `decimals` places (default 1) without trailing zeros.
+function Common.FormatAge(ts)
+    local L = GAM.L
+    if not ts then return L["PT_AGE_UNKNOWN"] end
+    local seconds = math.max(0, time() - ts)
+    if seconds < 120 then return L["PT_AGE_NOW"] end
+    if seconds < 7200 then return string.format(L["PT_AGE_MIN"], math.floor(seconds / 60)) end
+    if seconds < 48 * 3600 then return string.format(L["PT_AGE_HOURS"], math.floor(seconds / 3600)) end
+    return string.format(L["UI_DAYS_AGO"], math.floor(seconds / 86400))
+end
+
 function Common.FormatQuantity(value, decimals)
     if value == nil then
         return "0"
@@ -1155,6 +1174,7 @@ function Common.HasAnyEntries(set)
 end
 
 function Common.StratMatchesFilter(strat, filterMode, filterProfSet, filterProf, filterProfSingleSet, rankPolicy)
+    if GAM.Gear.HiddenFromList(strat) then return false end
     -- Explicit selection keeps an empty picker empty instead of widening to all.
     if filterMode == "selected" and not (filterProfSingleSet and filterProfSingleSet[strat.profession]) then
         return false

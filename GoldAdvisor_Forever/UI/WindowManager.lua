@@ -164,6 +164,30 @@ function WindowManager.Present(frame, role, opts)
     return frame
 end
 
+local MOVING_ALPHA = 0.5   -- as Blizzard's own windows that fade
+local FADE_SECONDS = 0.25
+
+-- Fades a window while the character moves, except under the pointer. The updates
+-- run only from the first step until the window is fully visible again; as its
+-- child, the updater also rests while the window is hidden.
+function WindowManager.FadeWhileMoving(window)
+    local updater, alpha = CreateFrame("Frame", nil, window), 1
+    updater:SetScript("OnUpdate", function(self, elapsed)
+        local moving = IsPlayerMoving()
+        local faded = moving and GAM.db.options.fadeWhileMoving and not window:IsMouseOver()
+        local target = faded and MOVING_ALPHA or 1
+        if alpha ~= target then
+            local step = (1 - MOVING_ALPHA) * elapsed / FADE_SECONDS
+            alpha = alpha > target and math.max(target, alpha - step) or math.min(target, alpha + step)
+            window:SetAlpha(alpha)
+        elseif not moving then
+            self:Hide()
+        end
+    end)
+    updater:SetScript("OnEvent", updater.Show)
+    updater:RegisterEvent("PLAYER_STARTED_MOVING")
+end
+
 function WindowManager.GetRoleStrata(role)
     return GetRoleStrata(role)
 end

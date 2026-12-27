@@ -11,6 +11,7 @@ local stratsByPatch = {}
 local stratsByProfession = {}
 local allStrats = {}
 local producerIndexByPatch = {}
+local gearRecipes = {}   -- see GearRecipes
 local lastInitStats = {}
 
 local function GetSupportedProfessionSeed()
@@ -264,6 +265,21 @@ end
 function Importer.GetAllStrats(patchTag)
     if not patchTag then return allStrats end
     return stratsByPatch[patchTag] or {}
+end
+
+-- The recipes for a gear item, also while gear is not included and so missing from
+-- every list above: someone can still want one piece of it (a Craftsman's Writ).
+function Importer.GearRecipes(itemID)
+    if not gearRecipes[itemID] then
+        local found = {}
+        for _, raw in ipairs(GAM.RecipesBoE) do
+            if raw.outputs[1].itemIDs[1] == itemID and GAM.CommodityCatalog.IsStrategyEligible(raw) then
+                found[#found + 1] = NormalizeStrat(raw, "BoE", false)
+            end
+        end
+        gearRecipes[itemID] = found
+    end
+    return gearRecipes[itemID]
 end
 
 function Importer.GetStratByID(id)

@@ -453,7 +453,7 @@ end
 function Audit.BuildReport(result)
     local counts = result.counts or {}
     local lines = {
-        "Gold Advisor Midnight Live Recipe Audit",
+        "Gold Advisor Forever Live Recipe Audit",
         "scope=" .. tostring(result.scope),
         "Checks required reagent ID sets/amounts and schematic output ID/base yield. Rank ordering and probabilistic salvage yields require separate verification.",
         string.format("strategies=%d uniqueRecipes=%d pass=%d mismatch=%d unavailable=%d unlearned=%d exactStats=%d fallbackStats=%d",
@@ -491,7 +491,7 @@ local function PrintSummary(result)
         tostring(result.scope), #(result.rows or {}), result.uniqueRecipes or 0,
         counts.PASS or 0, counts.MISMATCH or 0, counts.UNAVAILABLE or 0,
         counts.UNLEARNED or 0, result.exactStats or 0, result.fallbackStats or 0)
-    print("|cffff8800[GAM]|r " .. message)
+    print("|cffff8800[GAF]|r " .. message)
     if GAM.Log and GAM.Log.Info then GAM.Log.Info(message) end
     for _, row in ipairs(result.rows or {}) do
         if row.status == "MISMATCH" or row.status == "UNAVAILABLE" then
@@ -507,7 +507,7 @@ end
 -- opts.inLog: the Debug Log shows the result, so skip the report popup.
 function Audit.Run(args, opts)
     if not (GAM.Importer and GAM.Importer.GetAllStrats) then
-        print("|cffff8800[GAM]|r Recipe audit unavailable: importer not ready.")
+        print("|cffff8800[GAF]|r Recipe audit unavailable: importer not ready.")
         return nil, "importer not ready"
     end
 
@@ -518,7 +518,7 @@ function Audit.Run(args, opts)
     if choice ~= "all" then
         local profession = Audit.GetOpenProfessionName(deps)
         if not profession then
-            print("|cffff8800[GAM]|r Open a supported profession before running the live recipe audit harness.")
+            print("|cffff8800[GAF]|r Open a supported profession before running the live recipe audit harness.")
             if GAM.Log then GAM.Log.Warn("RecipeAudit: open a supported profession window first.") end
             return nil, "no supported profession open"
         end

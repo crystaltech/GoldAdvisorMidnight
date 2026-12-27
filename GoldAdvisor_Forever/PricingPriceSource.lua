@@ -463,13 +463,12 @@ function Pricing.ScanNeed(itemID)
     return rec.qty or 0
 end
 
--- marketOnly skips manual input prices: sale prices pass it so a manual
--- price never inflates revenue.
+-- marketOnly skips manual input prices.
+local MarketQuote
 function Pricing.GetEffectivePrice(itemID, patchTag, qty, marketOnly)
     if not itemID then return nil end
     patchTag = patchTag or GAM.C.DEFAULT_PATCH
     NoteDemand(itemID, qty)
-    local opts = GetOpts()
 
     -- 1. Manual input price (an explicit 0 is honoured).
     local manual = not marketOnly and Pricing.GetPriceOverride
@@ -489,6 +488,14 @@ function Pricing.GetEffectivePrice(itemID, patchTag, qty, marketOnly)
         return vendorPrice, false
     end
 
+    return MarketQuote(itemID, qty, true)
+end
+
+-- What the item trades for, from CraftSim or the Auction House; steps 3 to 6 above.
+-- buying: the player's own auctions do not count, also for a single unit.
+function MarketQuote(itemID, qty, buying)
+    local opts = GetOpts()
+
     -- 3. CraftSim (if selected as source)
     if opts.priceSource == "craftsim" and GAM.CraftSimBridge then
         local csPrice = GAM.CraftSimBridge.GetPrice(itemID)
@@ -497,23 +504,26 @@ function Pricing.GetEffectivePrice(itemID, patchTag, qty, marketOnly)
         end
     end
 
-    -- 4. Live AH depth repricing when we have raw in-session scan data.
+    -- 4. Live AH depth repricing when we have raw in-session scan data. An
+    -- average keeps its fraction: rounded down it understates a large purchase.
     local targetQty = tonumber(qty)
     if targetQty and targetQty > 0 and GAM.AHScan and GAM.AHScan.ComputePriceForQty then
-        local liveAvg, _, _, _, stale = GAM.AHScan.ComputePriceForQty(itemID, math.max(1, math.floor(targetQty + 0.5)))
+        local liveAvg, _, _, _, stale = GAM.AHScan.ComputePriceForQty(itemID, math.max(1, math.floor(targetQty + 0.5)), buying)
         if liveAvg then
-            return math.floor(liveAvg), stale == true
+            return liveAvg, stale == true
         end
     end
 
     -- 5. Saved scan without live listings (e.g. after /reload): cost the
     -- needed quantity from the saved depth curve, so a large purchase is not
-    -- priced from a small sample. One unit uses the saved lowest listing.
-    if targetQty and targetQty > 1 and GAM.AuctionHouseResults and GAM.AuctionHouseResults.PriceFromCurve then
-        local entry = GAM:GetRealmCache()[itemID]
+    -- priced from a small sample. One unit uses the saved lowest listing, except when
+    -- buying and that one can be the player's own.
+    local entry = GAM:GetRealmCache()[itemID]
+    local ownListed = buying and entry and entry.curve and entry.curve.own
+    if targetQty and (targetQty > 1 or ownListed) and GAM.AuctionHouseResults and GAM.AuctionHouseResults.PriceFromCurve then
         local curvePrice = entry and GAM.AuctionHouseResults.PriceFromCurve(entry.curve, targetQty)
         if curvePrice then
-            return math.floor(curvePrice), (time() - (entry.ts or 0)) > GAM.C.PRICE_STALE_SECONDS
+            return curvePrice, (time() - (entry.ts or 0)) > GAM.C.PRICE_STALE_SECONDS
         end
     end
 
@@ -522,16 +532,15 @@ function Pricing.GetEffectivePrice(itemID, patchTag, qty, marketOnly)
     return cachedPrice, stale
 end
 
--- Units the last scan saw listed: live listings first, then the saved scan
--- (after /reload). nil when the item has not been scanned.
+-- Units other sellers listed at the last scan: live listings first, then the saved
+-- scan (after /reload). nil when the item has not been scanned.
 function Pricing.GetListedQuantity(itemID)
     local results = GAM.AuctionHouseResults
     local live = results and results.GetCachedResults and results.GetCachedResults(itemID)
     if live then
-        return results.GetListedQuantity(live.prices)
+        return results.GetListedQuantity(results.OthersRows(live.prices))
     end
-    local entry = GAM.GetRealmCache and GAM:GetRealmCache()[itemID]
-    return entry and type(entry.curve) == "table" and tonumber(entry.curve.listed) or nil
+    return (Pricing.BuyableUnits(itemID))
 end
 
 -- GetMarketPrice(itemID, patchTag, qty) → price, isStale; ignores manual prices.
@@ -647,15 +656,21 @@ local function GetOutputPriceForItem(item, patchTag, preferredQuality, qty, reci
 
     local desiredQuality = GetDesiredOutputQuality(item, patchTag, preferredQuality, recipeID)
     -- Selling: a lone listing far above the item's normal price is not
-    -- believed; the normal price is used (none yet: no price).
+    -- believed; the normal price is used (none yet: no price). Nor is any price
+    -- counted on far above the usual one.
     local function Sale(itemID)
-        local p, s = Pricing.GetEffectivePrice(itemID, patchTag, qty, true)
+        NoteDemand(itemID, qty)
+        local p, s = MarketQuote(itemID, qty)
         -- (Called directly: `x and f()` would keep only f's first return.)
         local normal, unreliable
         if Pricing.UnreliableSale then normal, unreliable = Pricing.UnreliableSale(itemID) end
         if unreliable then
             p = normal and p and math.min(p, normal) or normal
         end
+        p = Pricing.ExpectedSale(itemID, p)
+        -- Nobody pays more than a vendor asks for the same item.
+        local vendorAsks = p and GAM.VendorPrices.GetPrice(itemID)
+        if vendorAsks then p = math.min(p, vendorAsks) end
         return p, s or false, itemID
     end
     local exactID = FindItemIDByQuality(ids, desiredQuality, recipeID)

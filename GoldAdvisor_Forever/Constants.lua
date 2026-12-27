@@ -33,7 +33,7 @@ GAM.C = {
     -- Locale/*.lua catalogs stay in the addon for future human review, but every
     -- client shows the English base strings until this is switched back on.
     TRANSLATIONS_ENABLED = false,
-    ADDON_VERSION       = "0.1.15-alpha",
+    ADDON_VERSION       = "0.2.1-beta",
     DATA_VERSION         = 1,
     STRATEGY_SCHEMA_VERSION = 1,
     DEFAULT_PATCH        = "forever-1",
@@ -62,6 +62,8 @@ GAM.C = {
     EVENT_PROCESS_DELAY  = 0.8,    -- wait after event before reading results
     AH_POLL_INTERVAL     = 0.35,   -- cache polling when Blizzard omits a result event
     AH_PAGE_WAIT         = 3.0,    -- wait for a requested extra page of results
+    AH_ITEM_LOAD_WAIT    = 3.0,    -- longest wait for an item's data before searching it anyway
+    AH_ITEM_LOAD_AHEAD   = 10,     -- queued items whose data is asked for early
     AH_MAX_MORE_REQUESTS = 5,      -- bounded result-depth pagination per query
     SCAN_UI_REFRESH_INTERVAL = 5.0, -- while scanning, reprice changed visible rows at most this often
 
@@ -110,10 +112,7 @@ GAM.C = {
     DEPTH_CURVE_POINTS       = { 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000 },
 
     -- ── New UI (MainWindow) layout constants ────────────────────────────
-    MAIN_WIN_W              = 1080,  -- total frame width
-    MAIN_WIN_H              = 680,   -- total frame height (increased to fit profession dropdown + ticker)
     LEFT_PANEL_W            = 190,   -- left panel (tools/scan)
-    RIGHT_PANEL_W           = 420,   -- right panel (inline detail); center = remainder
     HEADER_H                = 34,    -- title bar height
     STATUS_BAR_H            = 22,    -- bottom status bar height
     TICKER_H                = 18,    -- community info scrolling ticker height
@@ -132,6 +131,12 @@ GAM.C = {
 -- The one rule for pricing and UI alike.
 function GAM.IsVerticalIntegrationEnabled(opts)
     return opts.pigmentCostSource == "mill" or opts.ingotCostSource == "craft" or opts.boltCostSource == "craft"
+end
+
+function GAM.SetVerticalIntegration(opts, enabled)
+    opts.pigmentCostSource = enabled and "mill" or "ah"
+    opts.boltCostSource = enabled and "craft" or "ah"
+    opts.ingotCostSource = enabled and "craft" or "ah"
 end
 
 -- Preserve the established production frame and broker names.

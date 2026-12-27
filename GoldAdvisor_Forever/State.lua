@@ -18,7 +18,16 @@ function State.BumpPriceRevision(itemID)
     changeLog[priceRevision] = itemID or false
     changeLog[priceRevision - CHANGE_LOG_SIZE] = nil
 end
-function State.GetPriceRevision() return priceRevision end
+-- A new day changes the usual prices too (PriceHistory), without any scan.
+local revisionDay
+function State.GetPriceRevision()
+    local today = GAM.PriceHistory.Today()
+    if revisionDay ~= today then
+        if revisionDay then State.BumpPriceRevision() end
+        revisionDay = today
+    end
+    return priceRevision
+end
 
 -- The items whose prices changed after revision `since`, or nil when that
 -- is unknown (a change for every item, or too long ago).
@@ -243,6 +252,7 @@ function State.ClearPriceCache()
         return
     end
     wipe(db.priceCache)
+    GAM.PriceHistory.Clear()
     -- This session's live listings too; this also bumps the price revision.
     GAM.AuctionHouseResults.ClearSessionCaches()
 end
